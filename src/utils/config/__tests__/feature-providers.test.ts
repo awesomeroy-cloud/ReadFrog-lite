@@ -1,0 +1,547 @@
+import type { ProviderConfig, ProvidersConfig } from "@read-frog/providers"
+import { DEFAULT_PROVIDER_CONFIG, isAPIProviderConfig } from "@read-frog/providers"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { buildFreshDefaultConfig, DEFAULT_CONFIG } from "@/utils/constants/config"
+import {
+  buildFeatureProviderPatch,
+  getAvailableFeatureKeys,
+  getShownFeatureKeys,
+} from "@/utils/constants/feature-providers"
+import { getSelectableProvidersForCapability } from "@/utils/providers/provider-registry"
+import {
+  computeLanguageDetectionFallbackAfterDeletion,
+  computeProviderFallbacksAfterDeletion,
+  computeSelectionToolbarCustomActionFallbacksAfterDeletion,
+  findFeatureMissingProvider,
+  getActionsMovedByProviderDeletion,
+  resolveLanguageDetectionConfigForModeChange,
+} from "../helpers"
+
+// The default providers, each set up with a key: a preset with none is no
+// provider a feature falls back to (`lacksItsKey`).
+const SET_UP_PROVIDERS: ProvidersConfig = DEFAULT_CONFIG.providersConfig.map((provider) =>
+  isAPIProviderConfig(provider) ? { ...provider, apiKey: "sk-test" } : provider,
+)
+
+function getProviderById(id: string): ProviderConfig {
+  const provider = SET_UP_PROVIDERS.find((item) => item.id === id)
+  if (!provider) throw new Error(`Provider "${id}" not found in DEFAULT_CONFIG.providersConfig`)
+  return provider
+}
+
+describe("feature providers", () => {
+  describe("buildFeatureProviderPatch", () => {
+    it("builds patch for a single feature assignment", () => {
+      const patch = buildFeatureProviderPatch({
+        pageTranslation: "openai-default",
+      })
+
+      expect(patch).toEqual({
+        pageTranslation: {
+          providerId: "openai-default",
+        },
+      })
+    })
+
+    it("builds patch for multiple feature assignments", () => {
+      const patch = buildFeatureProviderPatch({
+        pageTranslation: "google-translate-default",
+        selectionTranslation: "openai-default",
+      })
+
+      expect(patch).toEqual({
+        pageTranslation: {
+          providerId: "google-translate-default",
+        },
+        selectionToolbar: {
+          features: {
+            translate: {
+              providerId: "openai-default",
+            },
+          },
+        },
+      })
+    })
+  })
+
+  describe("the features a provider can be assigned to", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+    })
+
+    const sidePanelOn = DEFAULT_CONFIG
+    const sidePanelOff = {
+      ...DEFAULT_CONFIG,
+      sidePanel: { ...DEFAULT_CONFIG.sidePanel, enabled: false },
+    }
+
+    it("has Chat only while the side panel is on", () => {
+      expect(getAvailableFeatureKeys(sidePanelOff)).not.toContain("chat")
+      expect(getShownFeatureKeys(sidePanelOff)).not.toContain("chat")
+      expect(getAvailableFeatureKeys(sidePanelOn)).toContain("chat")
+      expect(getShownFeatureKeys(sidePanelOn)).toContain("chat")
+    })
+
+    it("has no Chat on a phone, which has no side panel, whatever the switch says", () => {
+      vi.stubGlobal("navigator", {
+        userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/146.0.0.0 Mobile Safari/537.36",
+      })
+      expect(getAvailableFeatureKeys(sidePanelOn)).not.toContain("chat")
+    })
+
+    it("keeps a feature that is switched off, which only the shown list drops", () => {
+      const subtitlesOff = {
+        ...sidePanelOn,
+        videoSubtitles: { ...sidePanelOn.videoSubtitles, enabled: false },
+      }
+      expect(getAvailableFeatureKeys(subtitlesOff)).toContain("videoSubtitles")
+      expect(getShownFeatureKeys(subtitlesOff)).not.toContain("videoSubtitles")
+      expect(getShownFeatureKeys(subtitlesOff)).toContain("chat")
+    })
+
+    it("writes Chat's provider where the message box's model menu reads it", () => {
+      expect(buildFeatureProviderPatch({ chat: "openai-default" })).toEqual({
+        chat: { providerId: "openai-default" },
+      })
+    })
+  })
+
+  describe("getSelectableProvidersForCapability", () => {
+    it("returns enabled local providers compatible with the capability", () => {
+      const providers = getSelectableProvidersForCapability("customAction", [
+        getProviderById("google-translate-default"),
+        { ...getProviderById("deepseek-default"), enabled: false },
+        getProviderById("openai-default"),
+      ])
+
+      expect(providers.map((provider) => provider.id)).toEqual(["openai-default"])
+    })
+  })
+
+  describe("computeProviderFallbacksAfterDeletion", () => {
+    it("returns fallback assignments for every affected feature when candidates exist", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        pageTranslation: {
+          ...DEFAULT_CONFIG.pageTranslation,
+          providerId: "deleted-provider",
+        },
+        videoSubtitles: {
+          ...DEFAULT_CONFIG.videoSubtitles,
+          providerId: "deleted-provider",
+        },
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          features: {
+            ...DEFAULT_CONFIG.selectionToolbar.features,
+            translate: { enabled: true, providerId: "deleted-provider", shortcut: "Alt+T" },
+          },
+        },
+        inputTranslation: {
+          ...DEFAULT_CONFIG.inputTranslation,
+          providerId: "deleted-provider",
+        },
+      }
+
+      const remainingProviders = [
+        getProviderById("google-translate-default"),
+        getProviderById("openai-default"),
+      ]
+
+      const fallbacks = computeProviderFallbacksAfterDeletion(
+        "deleted-provider",
+        config,
+        remainingProviders,
+      )
+
+      expect(fallbacks).toEqual({
+        pageTranslation: "google-translate-default",
+        videoSubtitles: "google-translate-default",
+        selectionTranslation: "google-translate-default",
+        inputTranslation: "google-translate-default",
+      })
+    })
+
+    it("keeps a fresh profile off Microsoft when it deletes its provider in translationOnly mode", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        pageTranslation: {
+          ...DEFAULT_CONFIG.pageTranslation,
+          mode: "translationOnly" as const,
+          providerId: "deleted-provider",
+        },
+      }
+
+      const fallbacks = computeProviderFallbacksAfterDeletion(
+        "deleted-provider",
+        config,
+        SET_UP_PROVIDERS,
+      )
+
+      expect(fallbacks.pageTranslation).toBe("google-translate-default")
+    })
+
+    it("returns no fallback when no local provider remains", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        pageTranslation: {
+          ...DEFAULT_CONFIG.pageTranslation,
+          providerId: "deleted-provider",
+        },
+      }
+
+      expect(computeProviderFallbacksAfterDeletion("deleted-provider", config, [])).toEqual({})
+    })
+
+    it("skips disabled local providers when finding a fallback", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        pageTranslation: {
+          ...DEFAULT_CONFIG.pageTranslation,
+          providerId: "deleted-provider",
+        },
+      }
+
+      const remainingProviders = [
+        {
+          ...getProviderById("openai-default"),
+          enabled: false,
+        },
+      ]
+
+      expect(
+        computeProviderFallbacksAfterDeletion("deleted-provider", config, remainingProviders),
+      ).toEqual({})
+    })
+
+    it("moves Chat off a deleted provider, to another of the user's LLM providers", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        chat: { ...DEFAULT_CONFIG.chat, providerId: "deleted-provider" },
+      }
+
+      expect(
+        computeProviderFallbacksAfterDeletion("deleted-provider", config, [
+          getProviderById("google-translate-default"),
+          getProviderById("openai-default"),
+        ]),
+      ).toEqual({ chat: "openai-default" })
+      // A translator cannot chat: with no LLM provider left, there is no fallback.
+      expect(
+        computeProviderFallbacksAfterDeletion("deleted-provider", config, [
+          getProviderById("google-translate-default"),
+        ]),
+      ).toEqual({})
+      expect(DEFAULT_CONFIG.chat.providerId).toBe(DEFAULT_PROVIDER_CONFIG.openai.id)
+    })
+  })
+
+  describe("findFeatureMissingProvider", () => {
+    it("reports the first feature left with nothing that can run it", () => {
+      expect(findFeatureMissingProvider([], DEFAULT_CONFIG)).toBe("pageTranslation")
+    })
+
+    it("stays null while a local provider still covers every feature", () => {
+      const remainingProviders = [
+        getProviderById("google-translate-default"),
+        getProviderById("openai-default"),
+      ]
+
+      expect(findFeatureMissingProvider(remainingProviders, DEFAULT_CONFIG)).toBeNull()
+    })
+
+    it("reports the LLM-only feature when only keyless translate providers remain", () => {
+      const remainingProviders = [
+        getProviderById("google-translate-default"),
+        getProviderById("microsoft-translate-default"),
+      ]
+
+      expect(findFeatureMissingProvider(remainingProviders, DEFAULT_CONFIG)).toBe("chat")
+    })
+
+    it("reports a feature missing when every local provider is disabled", () => {
+      const remainingProviders = [
+        {
+          ...getProviderById("openai-default"),
+          enabled: false,
+        },
+      ]
+
+      expect(findFeatureMissingProvider(remainingProviders)).toBe("pageTranslation")
+    })
+
+    it("reports languageDetection when llm mode has no compatible local provider", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        languageDetection: {
+          mode: "llm" as const,
+          providerId: "deleted-provider",
+        },
+      }
+      const remainingProviders = [getProviderById("google-translate-default")]
+
+      expect(findFeatureMissingProvider(remainingProviders, config)).toBe("chat")
+    })
+  })
+
+  describe("computeSelectionToolbarCustomActionFallbacksAfterDeletion", () => {
+    it("reassigns the built-in Dictionary provider without changing custom actions", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          builtInActions: {
+            ...DEFAULT_CONFIG.selectionToolbar.builtInActions,
+            dictionary: {
+              ...DEFAULT_CONFIG.selectionToolbar.builtInActions.dictionary,
+              providerId: "deleted-provider",
+            },
+          },
+        },
+      }
+
+      const result = computeSelectionToolbarCustomActionFallbacksAfterDeletion(
+        "deleted-provider",
+        config,
+        [getProviderById("jalapenocloud-default")],
+      )
+
+      expect(result?.builtInActions.dictionary.providerId).toBe("jalapenocloud-default")
+      expect(result?.customActions).toEqual([])
+    })
+
+    it("reassigns the built-in Sentence Analysis provider and leaves the Dictionary's", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          builtInActions: {
+            ...DEFAULT_CONFIG.selectionToolbar.builtInActions,
+            sentenceAnalysis: { enabled: false, providerId: "deleted-provider" },
+          },
+        },
+      }
+
+      const result = computeSelectionToolbarCustomActionFallbacksAfterDeletion(
+        "deleted-provider",
+        config,
+        [getProviderById("jalapenocloud-default")],
+      )
+
+      expect(result?.builtInActions).toEqual({
+        dictionary: DEFAULT_CONFIG.selectionToolbar.builtInActions.dictionary,
+        sentenceAnalysis: {
+          enabled: false,
+          providerId: "jalapenocloud-default",
+        },
+        improveWriting: DEFAULT_CONFIG.selectionToolbar.builtInActions.improveWriting,
+      })
+    })
+
+    it("reassigns affected custom actions to the first enabled llm provider", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          customActions: [
+            {
+              id: "action-a",
+              name: "Action A",
+              enabled: true,
+              icon: "tabler:sparkles",
+              providerId: "deleted-provider",
+              systemPrompt: "",
+              prompt: "{{selection}}",
+              outputSchema: [
+                {
+                  id: "field-a",
+                  name: "summary",
+                  type: "string" as const,
+                  description: "",
+                },
+              ],
+            },
+          ],
+        },
+      }
+
+      const remainingProviders = [
+        {
+          ...getProviderById("openai-default"),
+          enabled: false,
+        },
+        getProviderById("jalapenocloud-default"),
+      ]
+
+      const result = computeSelectionToolbarCustomActionFallbacksAfterDeletion(
+        "deleted-provider",
+        config,
+        remainingProviders,
+      )
+
+      expect(result?.customActions).toEqual([
+        expect.objectContaining({
+          id: "action-a",
+          providerId: "jalapenocloud-default",
+        }),
+      ])
+    })
+
+    it("lists every action moved by provider deletion", () => {
+      const action = (id: string) => ({
+        id,
+        name: id,
+        enabled: true,
+        icon: "tabler:sparkles",
+        providerId: "deleted-provider",
+        systemPrompt: "",
+        prompt: "{{selection}}",
+        outputSchema: [],
+      })
+      const config = {
+        ...DEFAULT_CONFIG,
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          customActions: [action("a"), action("b")],
+        },
+      }
+
+      expect(
+        getActionsMovedByProviderDeletion("deleted-provider", config).map(({ id }) => id),
+      ).toEqual(["a", "b"])
+    })
+
+    it("returns null when no enabled llm provider is available", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        selectionToolbar: {
+          ...DEFAULT_CONFIG.selectionToolbar,
+          customActions: [
+            {
+              id: "action-a",
+              name: "Action A",
+              enabled: true,
+              icon: "tabler:sparkles",
+              providerId: "deleted-provider",
+              systemPrompt: "",
+              prompt: "{{selection}}",
+              outputSchema: [
+                {
+                  id: "field-a",
+                  name: "summary",
+                  type: "string" as const,
+                  description: "",
+                },
+              ],
+            },
+          ],
+        },
+      }
+
+      const remainingProviders = [
+        {
+          ...getProviderById("openai-default"),
+          enabled: false,
+        },
+      ]
+
+      expect(
+        computeSelectionToolbarCustomActionFallbacksAfterDeletion(
+          "deleted-provider",
+          config,
+          remainingProviders,
+        ),
+      ).toBeNull()
+    })
+  })
+
+  describe("resolveLanguageDetectionConfigForModeChange", () => {
+    it("assigns the first enabled llm provider when switching from basic to llm", () => {
+      const result = resolveLanguageDetectionConfigForModeChange(
+        DEFAULT_CONFIG.languageDetection,
+        "llm",
+        SET_UP_PROVIDERS,
+      )
+
+      expect(result).toEqual({
+        mode: "llm",
+        providerId: "openai-default",
+      })
+    })
+
+    it("keeps the current provider when it is already an enabled llm provider", () => {
+      const result = resolveLanguageDetectionConfigForModeChange(
+        {
+          mode: "basic",
+          providerId: "jalapenocloud-default",
+        },
+        "llm",
+        SET_UP_PROVIDERS,
+      )
+
+      expect(result).toEqual({
+        mode: "llm",
+        providerId: "jalapenocloud-default",
+      })
+    })
+
+    it("passes over a preset provider with no key", () => {
+      const fresh = buildFreshDefaultConfig()
+      const ifapi = { ...DEFAULT_PROVIDER_CONFIG.ifapi, id: "ifapi-1" }
+      expect(
+        resolveLanguageDetectionConfigForModeChange(fresh.languageDetection, "llm", [
+          ...fresh.providersConfig,
+          ifapi,
+        ]),
+      ).toBeNull()
+      expect(
+        resolveLanguageDetectionConfigForModeChange(fresh.languageDetection, "llm", [
+          ...fresh.providersConfig,
+          { ...ifapi, apiKey: "sk-test" },
+        ]),
+      ).toEqual({ mode: "llm", providerId: "ifapi-1" })
+    })
+
+    it("returns null when no enabled local llm provider remains", () => {
+      const result = resolveLanguageDetectionConfigForModeChange(
+        DEFAULT_CONFIG.languageDetection,
+        "llm",
+        [
+          {
+            ...getProviderById("openai-default"),
+            enabled: false,
+          },
+          {
+            ...getProviderById("jalapenocloud-default"),
+            enabled: false,
+          },
+        ],
+      )
+
+      expect(result).toBeNull()
+    })
+  })
+
+  describe("computeLanguageDetectionFallbackAfterDeletion", () => {
+    it("reassigns language detection to the first enabled llm provider", () => {
+      const config = {
+        ...DEFAULT_CONFIG,
+        languageDetection: {
+          mode: "llm" as const,
+          providerId: "deleted-provider",
+        },
+      }
+
+      const result = computeLanguageDetectionFallbackAfterDeletion("deleted-provider", config, [
+        {
+          ...getProviderById("openai-default"),
+          enabled: false,
+        },
+        getProviderById("jalapenocloud-default"),
+      ])
+
+      expect(result).toBe("jalapenocloud-default")
+    })
+  })
+})

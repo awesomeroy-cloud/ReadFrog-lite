@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+
+import { render } from "@testing-library/react"
+import { MemoryRouter } from "react-router"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { DEFAULT_CONFIG } from "@/utils/constants/config"
+import { getSimpleModeRowId } from "@/utils/navigation"
+import { SimpleModePage } from ".."
+
+const { configAtom, writeConfigAtom } = vi.hoisted(() => ({
+  configAtom: {},
+  writeConfigAtom: {},
+}))
+
+vi.mock("jotai", () => ({
+  useAtomValue: (atom: object) => {
+    if (atom !== configAtom) {
+      throw new Error("Unexpected atom")
+    }
+    return DEFAULT_CONFIG
+  },
+  useSetAtom: (atom: object) => {
+    if (atom !== writeConfigAtom) {
+      throw new Error("Unexpected atom")
+    }
+    return vi.fn<() => Promise<void>>()
+  },
+}))
+
+vi.mock("@/utils/atoms/config", () => ({
+  configAtom,
+  writeConfigAtom,
+}))
+
+function renderAt(entry: string) {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <SimpleModePage />
+    </MemoryRouter>,
+  )
+}
+
+describe("simple mode page", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it("has no side panel switch on a phone, which has no side panel", () => {
+    const row = () => document.getElementById(getSimpleModeRowId("sidePanel"))
+    vi.stubEnv("BROWSER", "safari")
+    const { unmount } = renderAt("/advanced/simple-mode")
+    expect(row()).toBeInTheDocument()
+    unmount()
+
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0",
+    })
+    renderAt("/advanced/simple-mode")
+    expect(row()).toBeNull()
+    expect(document.getElementById(getSimpleModeRowId("selectionToolbar"))).toBeInTheDocument()
+  })
+})

@@ -1,0 +1,35 @@
+/// <reference types="@modyfi/vite-plugin-yaml/modules" />
+import type { Resource } from "i18next"
+import type { SupportedUiLocale } from "./locales"
+import en from "@/locales/en.yml"
+import zhCN from "@/locales/zh-CN.yml"
+
+export type { SupportedUiLocale } from "./locales"
+export { DEFAULT_UI_LOCALE, SUPPORTED_UI_LOCALES } from "./locales"
+
+interface LocaleTree {
+  [key: string]: string | LocaleTree
+}
+
+function convertPlaceholders(value: string): string {
+  return value.replace(/\$\$|\$(\d)/g, (_match, digit: string | undefined) =>
+    digit === undefined ? "$" : `{{${Number(digit) - 1}}}`,
+  )
+}
+
+function convertTree(node: LocaleTree): LocaleTree {
+  const out: LocaleTree = {}
+  for (const [key, val] of Object.entries(node)) {
+    out[key] = typeof val === "string" ? convertPlaceholders(val) : convertTree(val)
+  }
+  return out
+}
+
+const rawResources: Record<SupportedUiLocale, LocaleTree> = {
+  "zh-CN": zhCN,
+  en,
+}
+
+export const resources: Resource = Object.fromEntries(
+  Object.entries(rawResources).map(([lng, tree]) => [lng, { translation: convertTree(tree) }]),
+)

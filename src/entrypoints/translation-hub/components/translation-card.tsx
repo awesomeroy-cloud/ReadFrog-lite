@@ -1,0 +1,294 @@
+import { isLLMProviderConfig } from "@read-frog/providers"
+import {
+  IconAlertCircle,
+  IconCopy,
+  IconDots,
+  IconLoader2,
+  IconPlayerStopFilled,
+  IconRefresh,
+  IconVolume,
+  IconX,
+} from "@tabler/icons-react"
+import { useMutation } from "@tanstack/react-query"
+import { useAtom, useAtomValue, useSetAtom } from "jotai"
+import { useEffect, useEffectEvent, useRef } from "react"
+import { Button } from "@/components/ui/base-ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/base-ui/dropdown-menu"
+import { anchoredToastManager } from "@/components/ui/base-ui/toast"
+import { useTextToSpeech } from "@/hooks/use-text-to-speech"
+import { configFieldsAtomMap } from "@/utils/atoms/config"
+import { resolveGlossaryTerms } from "@/utils/glossary/active-matcher"
+import { executeTranslate } from "@/utils/host/translate/execute-translate"
+import { prepareTranslationText } from "@/utils/host/translate/text-preparation"
+import { i18n } from "@/utils/i18n"
+import { getTranslatePromptFromConfig } from "@/utils/prompts/translate"
+import { resolveProviderRefForCapability } from "@/utils/providers/provider-registry"
+import { cn } from "@/utils/styles/utils"
+import {
+  selectedProviderIdsAtom,
+  translateRequestAtom,
+  translationCardExpandedStateAtom,
+} from "../atoms"
+import { HubCard, HubCardHeader } from "./hub-card"
+
+interface TranslationCardProps {
+  providerId: string
+  isExpanded: boolean
+  onExpandedChange: (expanded: boolean) => void
+}
+
+export function TranslationCard({
+  providerId,
+  isExpanded,
+  onExpandedChange,
+}: TranslationCardProps) {
+  const request = useAtomValue(translateRequestAtom)
+  const language = useAtomValue(configFieldsAtomMap.language)
+  const glossary = useAtomValue(configFieldsAtomMap.glossary)
+  const ttsConfig = useAtomValue(configFieldsAtomMap.tts)
+  const providersConfig = useAtomValue(configFieldsAtomMap.providersConfig)
+  const [selectedProviderIds, setSelectedProviderIds] = useAtom(selectedProviderIdsAtom)
+  const setExpandedById = useSetAtom(translationCardExpandedStateAtom)
+  const { play, stop, isFetching, isPlaying } = useTextToSpeech()
+
+  const provider = resolveProviderRefForCapability("pageTranslation", providersConfig, providerId)
+
+  // Track request IDs to ignore stale responses from slow providers
+  const requestIdRef = useRef(0)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const copyButtonRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => () => abortControllerRef.current?.abort(), [])
+
+  const mutation = useMutation({
+    mutationKey: ["translate", providerId],
+    meta: { suppressToast: true },
+    mutationFn: async (req: NonNullable<typeof request>) => {
+      const myRequestId = ++requestIdRef.current
+      abortControllerRef.current?.abort()
+      const abortController = new AbortController()
+      abortControllerRef.current = abortController
+
+      if (!provider) throw new Error("Provider not found")
+
+      const langConfig = {
+        sourceCode: req.sourceLanguage,
+        targetCode: req.targetLanguage,
+        level: language.level,
+      }
+      const preparedText = prepareTranslationText(req.inputText)
+      const glossaryTerms = isLLMProviderConfig(provider.config)
+        ? (await resolveGlossaryTerms(preparedText, glossary.enabled, req.targetLanguage)).terms
+        : []
+      if (abortController.signal.aborted) return undefined
+
+      const promptResolver = async (targetLang: string, input: string) =>
+        getTranslatePromptFromConfig({ customPromptsConfig: req.promptConfig }, targetLang, input, {
+          glossaryTerms,
+        })
+
+      const result = await executeTranslate(
+        preparedText,
+        langConfig,
+        provider.config,
+        promptResolver,
+        {
+          // Typed newlines are always meaningful, as in input translation.
+          preserveLineBreaks: true,
+          signal: abortController.signal,
+        },
+      )
+
+      // Ignore stale responses - return undefined to silently discard
+      if (requestIdRef.current !== myRequestId) {
+        return undefined
+      }
+
+      return result
+    },
+  })
+
+  const requestTranslation = () => {
+    if (request?.inputText.trim()) {
+      stop()
+      mutation.mutate(request)
+    }
+  }
+
+  // Trigger translation when request changes
+  const triggerTranslation = useEffectEvent(requestTranslation)
+
+  useEffect(() => {
+    triggerTranslation()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the dependencies are re-run triggers, not values the effect body reads
+  }, [request?.timestamp])
+
+  const handleCopy = () => {
+    if (mutation.data) {
+      void navigator.clipboard.writeText(mutation.data)
+      if (!copyButtonRef.current) return
+
+      anchoredToastManager.add({
+        data: { tooltipStyle: true },
+        id: `translation-copy-${providerId}`,
+        positionerProps: {
+          anchor: copyButtonRef.current,
+          sideOffset: 6,
+        },
+        title: i18n.t("translationHub.copiedToClipboard"),
+      })
+    }
+  }
+
+  const handleRemove = () => {
+    stop()
+    void setSelectedProviderIds(selectedProviderIds.filter((id) => id !== providerId))
+    setExpandedById((prev) => {
+      if (!(providerId in prev)) return prev
+
+      const next = { ...prev }
+      delete next[providerId]
+      return next
+    })
+  }
+
+  if (!provider) return null
+
+  const hasContent = mutation.isError || (mutation.data !== undefined && mutation.data !== "")
+  const speechAction = isFetching
+    ? "speak.fetchingAudio"
+    : isPlaying
+      ? "action.playing"
+      : "translationHub.speakTranslation"
+
+  const handleSpeak = () => {
+    if (isFetching || isPlaying) {
+      stop()
+    } else if (mutation.data) {
+      // Use the target language's voice. Detecting the language instead can
+      // mistake European for Brazilian Portuguese, and Cantonese for Mandarin.
+      const targetLanguage = mutation.variables?.targetLanguage
+      void play(
+        mutation.data,
+        ttsConfig,
+        targetLanguage ? { language: { language: targetLanguage, source: "context" } } : undefined,
+      ).catch(() => {})
+    }
+  }
+
+  const canRetry = !mutation.isPending && Boolean(request?.inputText.trim())
+  // Copy sits in the header, so a long result can be copied from anywhere in it: the
+  // header stays in view while its card scrolls. It shows once there is a result, folded or
+  // not.
+  const canCopy = !mutation.isPending && !mutation.isError && Boolean(mutation.data)
+
+  return (
+    <HubCard>
+      <HubCardHeader
+        provider={provider}
+        hasContent={hasContent}
+        isExpanded={isExpanded}
+        onExpandedChange={onExpandedChange}
+        isPending={mutation.isPending}
+      >
+        {canCopy && (
+          <Button
+            ref={copyButtonRef}
+            variant="ghost-secondary"
+            size="icon-sm"
+            onClick={handleCopy}
+            title={i18n.t("translationHub.copyTranslation")}
+            aria-label={i18n.t("translationHub.copyTranslation")}
+          >
+            <IconCopy className="size-3.5" />
+          </Button>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost-secondary"
+                size="icon-sm"
+                className="shrink-0"
+                title={i18n.t("action.moreActions")}
+                aria-label={i18n.t("action.moreActions")}
+              />
+            }
+          >
+            <IconDots className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-40">
+            <DropdownMenuItem onClick={requestTranslation} disabled={!canRetry}>
+              <IconRefresh />
+              {i18n.t("translationHub.retryTranslation")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={handleRemove}>
+              <IconX />
+              {i18n.t("translationHub.deleteCard")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </HubCardHeader>
+
+      {hasContent && isExpanded && (
+        // When a card's end is near the top of the view, its header stays stuck over it. The
+        // scroll margin makes the browser scroll a focused button out from under the header
+        // (36px) instead of leaving it there.
+        <div className="px-3 pt-2.5 pb-3 [&_button]:scroll-mt-10">
+          {mutation.isError ? (
+            <div>
+              <div className="mb-1 flex items-center gap-1.5 text-destructive">
+                <IconAlertCircle className="size-4" />
+                <span className="text-[13px] font-medium">
+                  {i18n.t("translationHub.translationFailed")}
+                </span>
+              </div>
+              <p className="text-sm break-words whitespace-pre-wrap text-muted-foreground">
+                {mutation.error instanceof Error
+                  ? mutation.error.message
+                  : i18n.t("translationHub.translationFailedFallback")}
+              </p>
+            </div>
+          ) : (
+            <>
+              <p
+                key={mutation.data}
+                className={cn(
+                  "animate-in text-base leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap duration-300 fade-in",
+                  mutation.variables?.targetLanguage === "ko" && "break-keep",
+                )}
+              >
+                {mutation.data}
+              </p>
+              {/* Read aloud sits under the text, as in the selection popover. */}
+              {!mutation.isPending && (
+                <div className="mt-1 -mb-1.5 -ml-1.5 flex items-center">
+                  <Button
+                    variant="ghost-secondary"
+                    size="icon-sm"
+                    onClick={handleSpeak}
+                    title={i18n.t(speechAction)}
+                    aria-label={i18n.t(speechAction)}
+                  >
+                    {isFetching ? (
+                      <IconLoader2 className="size-3.5 animate-spin" />
+                    ) : isPlaying ? (
+                      <IconPlayerStopFilled className="size-3.5" />
+                    ) : (
+                      <IconVolume className="size-3.5" />
+                    )}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </HubCard>
+  )
+}
