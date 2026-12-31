@@ -20,13 +20,77 @@ A lightweight, **local-first / BYOK (Bring Your Own Key)** fork of [mengxi-ream/
 - **Multi-Provider TTS**:
   - Built-in free **Microsoft Edge TTS**
   - **Google Gemini**, **xAI Grok**, and **OpenAI-compatible** custom endpoints
-  - Custom **Base URL** (trailing slashes stripped automatically), API key reuse from configured LLM providers, live Grok voice fetching (`GET /v1/tts/voices`)
+  - Custom **Base URL** (trailing slashes stripped automatically), API key reuse from configured LLM providers, and a **Fetch voices modal** with voice name, language badge, per-voice preview, and selection (Grok fetches live via `GET /v1/tts/voices`)
   - Chunk-by-chunk look-ahead preloading and preview button with **raw HTTP status & error body** display
 - **Google Drive Config Sync**: preserved via the `identity` permission (gracefully disabled on Safari where `browser.identity` is unavailable).
 
 ---
 
-## Build & Installation
+## Install from Releases (Recommended)
+
+Download the build for your browser from the [latest Release](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest):
+
+| Platform               | Asset                                                                                                               | Notes                                                   |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------ |
+| **Chrome**             | `readfrog-lite-chrome-mv3.zip`                                                                                      | Chrome MV3 unpacked extension archive                   |
+| **Edge**               | `readfrog-lite-edge-mv3.zip`                                                                                        | Edge MV3 unpacked extension archive                     |
+| **Firefox**            | `readfrog-lite-firefox-mv3.zip`                                                                                     | Firefox MV3 extension archive (unsigned temporary load) |
+| **Safari (macOS)**     | `readfrog-lite-safari-macos-app.zip`                                                                                | Apple Silicon (`arm64`) wrapper app (ad-hoc signed)     |
+| **Safari (temporary)** | `readfrog-lite-safari-mv3.zip`                                                                                      | Unpacked Safari MV3 extension directory                 |
+| **Userscript**         | [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) | One-click install in Tampermonkey / Violentmonkey       |
+| **Checksums**          | `SHA256SUMS.txt`                                                                                                    | SHA-256 checksums for all assets                        |
+
+### 1. Chrome
+
+1. Download and unzip `readfrog-lite-chrome-mv3.zip` into a permanent folder (do not delete it after loading).
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+
+### 2. Edge
+
+1. Download and unzip `readfrog-lite-edge-mv3.zip` into a permanent folder.
+2. Open `edge://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and select the extracted folder.
+
+### 3. Firefox
+
+1. Download `readfrog-lite-firefox-mv3.zip`.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Click **Load Temporary Add-on…** and select the `.zip` file (or `manifest.json` after extracting).
+
+> Because the package is unsigned, standard Firefox removes temporary add-ons when the browser closes. For persistent installation, use Firefox Developer Edition / Nightly (with `xpinstall.signatures.required` set to `false` in `about:config`) or sign it yourself.
+
+### 4. Safari (macOS)
+
+**Option A: Pre-built wrapper app (Apple Silicon `arm64`)**
+
+1. Download and unzip `readfrog-lite-safari-macos-app.zip`, then move `Read Frog.app` into `/Applications`.
+2. If macOS Gatekeeper blocks the first launch, clear the quarantine attribute:
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/Read Frog.app"
+   ```
+3. Launch `/Applications/Read Frog.app` once to register the extension.
+4. In Safari, enable **Settings > Advanced > Show features for web developers**.
+5. In the menu bar, enable **Developer > Allow unsigned extensions**.
+6. Open **Safari > Settings > Extensions** and enable **Read Frog**.
+
+**Option B: Temporary unpacked extension (works on Intel Macs too)**
+
+1. Download and unzip `readfrog-lite-safari-mv3.zip`.
+2. In Safari, enable **Settings > Advanced > Show features for web developers**.
+3. Open **Safari > Settings > Developer > Add Temporary Extension…** and pick the extracted folder.
+
+> Ad-hoc signed extensions may require re-enabling **Developer > Allow unsigned extensions** after restarting Safari. On Intel Macs or to sign with your own Apple Developer team, build from source with `pnpm install:safari`.
+
+### 5. Userscript (Tampermonkey / Violentmonkey)
+
+- **One-click install**: With Tampermonkey or Violentmonkey installed, open [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) to trigger the install prompt.
+- **Manual import**: Download `read-frog.user.js` and import it from your userscript manager's utilities/import menu.
+- **Usage**: Menu commands provide **Toggle page translation (`Alt+T`)** and **Settings** (Shadow DOM modal). Completely independent from the WXT extension build, using `GM_getValue` / `GM_setValue` and `GM_xmlhttpRequest` with Google Translate / OpenAI-compatible translation and browser / Gemini / Grok / OpenAI-compatible TTS.
+
+---
+
+## Build from Source
 
 Requirements: Node.js 26+ and `pnpm` (`pnpm@12.30.1`).
 
@@ -40,34 +104,28 @@ pnpm install
 pnpm build          # Chrome MV3  -> .output/chrome-mv3
 pnpm build:edge     # Edge MV3    -> .output/edge-mv3
 pnpm build:firefox  # Firefox MV3 -> .output/firefox-mv3
+pnpm dev            # Chrome development mode
 ```
-
-Load `.output/chrome-mv3` (or `.output/edge-mv3`) as an unpacked extension in Developer Mode.
 
 ### Safari (macOS)
 
 ```bash
 pnpm build:safari    # -> .output/safari-mv3
 pnpm package:safari  # wraps into Xcode project at .output/safari-xcode/Read Frog/Read Frog.xcodeproj
+pnpm install:safari  # builds, packages, compiles, installs to /Applications, and re-registers with Safari
 ```
 
-Unsigned local build verification:
+Override the bundle identifier or sign with your own Apple Developer team via environment variables:
 
 ```bash
-xcodebuild -project ".output/safari-xcode/Read Frog/Read Frog.xcodeproj" \
-  -scheme "Read Frog" -configuration Debug \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
+SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm install:safari
 ```
-
-Override the bundle identifier if needed via `SAFARI_BUNDLE_ID=com.example.ReadFrog pnpm package:safari`. In Safari, enable **Settings > Advanced > Show features for web developers** and **Developer > Allow unsigned extensions** to load locally.
 
 ### Tampermonkey Userscript
 
 ```bash
 pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~30 kB / 10 kB gzip)
 ```
-
-Uses `GM_getValue` / `GM_setValue` and `GM_xmlhttpRequest`, independent from the WXT extension build. Menu commands provide **Toggle page translation (`Alt+T`)** and **Settings** (Shadow DOM modal) for Google Translate / OpenAI-compatible translation and browser / Gemini / Grok / OpenAI-compatible TTS.
 
 ---
 

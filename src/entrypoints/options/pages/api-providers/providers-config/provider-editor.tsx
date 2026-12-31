@@ -304,8 +304,8 @@ function ConnectionFields() {
   const form = useApiProviderForm()
   return (
     <>
-      <APIKeyField form={form} />
       <ProviderURLField form={form} />
+      <APIKeyField form={form} />
     </>
   )
 }

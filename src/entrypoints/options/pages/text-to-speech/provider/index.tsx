@@ -9,7 +9,7 @@ import {
   IconRefresh,
 } from "@tabler/icons-react"
 import { useAtom, useAtomValue } from "jotai"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Button } from "@/components/ui/base-ui/button"
 import { Input } from "@/components/ui/base-ui/input"
 import {
@@ -33,6 +33,7 @@ import { sendMessage } from "@/utils/message"
 import { normalizeTtsBaseUrl } from "@/utils/server/custom-tts/synthesize"
 import { ConfigItem } from "../../../components/config-item"
 import { ConfigSection } from "../../../components/config-section"
+import { CustomVoicesDialog } from "./custom-voices-dialog"
 
 const MANUAL_KEY_VALUE = "__manual__"
 
@@ -70,6 +71,8 @@ export function ProviderSection() {
   const [remoteVoices, setRemoteVoices] = useState<CustomTTSVoiceOption[]>([])
   const [voicesError, setVoicesError] = useState<string | null>(null)
   const [isLoadingVoices, setIsLoadingVoices] = useState(false)
+  const [isVoicesDialogOpen, setIsVoicesDialogOpen] = useState(false)
+  const lastFetchKeyRef = useRef<string | null>(null)
 
   const llmProviders = providersConfig.filter(isLLMProviderConfig)
   const reusedProvider = ttsConfig.custom.reuseProviderId
@@ -83,6 +86,8 @@ export function ProviderSection() {
   const handleProviderChange = (next: TTSProvider) => {
     setRemoteVoices([])
     setVoicesError(null)
+    lastFetchKeyRef.current = null
+    setIsVoicesDialogOpen(false)
     if (next === "edge") {
       void setTtsConfig({ provider: next })
       return
@@ -108,24 +113,36 @@ export function ProviderSection() {
   const customProvider: CustomTTSProvider | null =
     ttsConfig.provider === "edge" ? null : ttsConfig.provider
 
+  const currentFetchKey = customProvider
+    ? [
+        customProvider,
+        normalizeTtsBaseUrl(ttsConfig.custom.baseURL, customProvider),
+        reusedProvider?.apiKey?.trim() || ttsConfig.custom.apiKey.trim(),
+        ttsConfig.custom.model || TTS_PROVIDER_DEFAULTS[customProvider].model,
+      ].join("|")
+    : null
+
   const handleFetchVoices = async () => {
     if (!customProvider) return
+    const apiKey = reusedProvider?.apiKey?.trim() || ttsConfig.custom.apiKey.trim()
+    const baseURL = normalizeTtsBaseUrl(ttsConfig.custom.baseURL, customProvider)
+    const model = ttsConfig.custom.model || TTS_PROVIDER_DEFAULTS[customProvider].model
+    const fetchKey = [customProvider, baseURL, apiKey, model].join("|")
     setIsLoadingVoices(true)
     setVoicesError(null)
     try {
-      const apiKey = reusedProvider?.apiKey?.trim() || ttsConfig.custom.apiKey.trim()
-      const baseURL = normalizeTtsBaseUrl(ttsConfig.custom.baseURL, customProvider)
       const result = await sendMessage("ttsListCustomVoices", {
         provider: customProvider,
         baseURL,
         apiKey,
-        model: ttsConfig.custom.model || TTS_PROVIDER_DEFAULTS[customProvider].model,
+        model,
       })
       if (!result.ok) {
         setVoicesError(result.error.message)
         return
       }
       setRemoteVoices(result.voices)
+      lastFetchKeyRef.current = fetchKey
     } catch (error) {
       setVoicesError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -140,6 +157,16 @@ export function ProviderSection() {
       return
     }
     void play(i18n.t("options.tts.provider.preview.sampleText"), ttsConfig).catch(() => {})
+  }
+
+  const handleOpenVoicesDialog = () => {
+    if (isPreviewActive) {
+      stop()
+    }
+    setIsVoicesDialogOpen(true)
+    if (remoteVoices.length === 0 || lastFetchKeyRef.current !== currentFetchKey) {
+      void handleFetchVoices()
+    }
   }
 
   const voiceSuggestions = customProvider
@@ -286,24 +313,21 @@ export function ProviderSection() {
                   value={ttsConfig.custom.voice}
                   onChange={(e) => updateCustom({ voice: e.target.value })}
                 />
-                {customProvider === "grok" && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="shrink-0"
-                    disabled={isLoadingVoices}
-                    onClick={() => void handleFetchVoices()}
-                  >
-                    {isLoadingVoices ? (
-                      <IconLoader2 className="size-4 animate-spin" />
-                    ) : (
-                      <IconRefresh className="size-4" />
-                    )}
-                    {isLoadingVoices
-                      ? i18n.t("options.tts.provider.voice.fetching")
-                      : i18n.t("options.tts.provider.voice.fetchButton")}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={handleOpenVoicesDialog}
+                >
+                  {isLoadingVoices ? (
+                    <IconLoader2 className="size-4 animate-spin" />
+                  ) : (
+                    <IconRefresh className="size-4" />
+                  )}
+                  {isLoadingVoices
+                    ? i18n.t("options.tts.provider.voice.fetching")
+                    : i18n.t("options.tts.provider.voice.fetchButton")}
+                </Button>
               </div>
               <datalist id={`tts-voices-${customProvider}`}>
                 {voiceSuggestions.map((voice) => (
@@ -317,13 +341,22 @@ export function ProviderSection() {
                   {i18n.t("options.tts.provider.voice.fetchedCount", [String(remoteVoices.length)])}
                 </p>
               )}
-              {voicesError && (
-                <p className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs break-all text-destructive">
-                  {voicesError}
-                </p>
-              )}
             </div>
           </ConfigItem>
+
+          <CustomVoicesDialog
+            open={isVoicesDialogOpen}
+            onOpenChange={setIsVoicesDialogOpen}
+            voices={remoteVoices}
+            selectedVoice={
+              ttsConfig.custom.voice.trim() || TTS_PROVIDER_DEFAULTS[customProvider].voice
+            }
+            ttsConfig={ttsConfig}
+            isLoading={isLoadingVoices}
+            error={voicesError}
+            onRefresh={() => void handleFetchVoices()}
+            onSelect={(voiceId) => updateCustom({ voice: voiceId })}
+          />
 
           <ConfigItem
             id="tts-custom-preview"

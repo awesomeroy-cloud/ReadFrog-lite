@@ -10,6 +10,7 @@
     "build:firefox": "wxt build -b firefox --mv3",
     "build:safari": "wxt build -b safari",
     "package:safari": "pnpm build:safari && node scripts/package-safari.mjs",
+    "install:safari": "pnpm package:safari && node scripts/install-safari.mjs",
     "build:userscript": "vite build --config vite.userscript.config.ts",
     "build:analyze": "wxt build --analyze",
     "dev:local": "NODE_USE_SYSTEM_CA=1 node scripts/dev-local.mjs",

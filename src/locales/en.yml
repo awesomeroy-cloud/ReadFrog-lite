@@ -2097,6 +2097,22 @@ options:
         fetchButton: Fetch voices
         fetching: Fetching…
         fetchedCount: Loaded $1 voices
+        dialog:
+          title: Voice list
+          description: Preview and select a voice for the current speech provider.
+          searchPlaceholder: Search by name, ID, or language…
+          refresh: Refresh
+          retry: Retry
+          empty: No voices found
+          multilingual: Multilingual
+          languageUnknown: —
+          columns:
+            name: Voice
+            language: Language
+            preview: Preview
+            action: Select
+          select: Select
+          selected: Selected
       preview:
         title: Preview
         description: Synthesize a short sentence to verify your URL, key, and voice.

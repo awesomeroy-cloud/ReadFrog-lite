@@ -20,13 +20,77 @@
 - **多 Provider 语音朗读（TTS）**：
   - 内置免费 **Microsoft Edge TTS**
   - 新增 **Google Gemini**、**xAI Grok**、**OpenAI 兼容**自定义语音协议
-  - 支持自定义 **Base URL**（自动去除末尾斜杠）、复用已配置的 API Provider 密钥、Grok **动态拉取音色列表**（`GET /v1/tts/voices`）
+  - 支持自定义 **Base URL**（自动去除末尾斜杠）、复用已配置的 API Provider 密钥；点击「**获取音色列表**」以**弹窗**形式展示音色名称、语言标签、逐项试听与选择（Grok 支持调用 `GET /v1/tts/voices` 在线拉取）
   - 保留长文本分句预加载；设置页提供试听按钮与**原始 HTTP 状态码 / 错误信息**透传，便于排查反代或中转问题
 - **Google Drive 配置同步**：保留基于 `identity` 权限的 Google Drive 手动配置与术语表同步（在不支持 `identity` API 的 Safari 下自动优雅禁用）。
 
 ---
 
-## 多端构建与安装
+## 从 Releases 直接安装（推荐）
+
+前往 [Releases 页面](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest) 下载对应产物：
+
+| 平台 / 形态            | 下载文件                                                                                                            | 说明                                             |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------ | :----------------------------------------------- |
+| **Chrome**             | `readfrog-lite-chrome-mv3.zip`                                                                                      | Chrome MV3 扩展包                                |
+| **Edge**               | `readfrog-lite-edge-mv3.zip`                                                                                        | Edge MV3 扩展包                                  |
+| **Firefox**            | `readfrog-lite-firefox-mv3.zip`                                                                                     | Firefox MV3 扩展包（未签名临时载入）             |
+| **Safari（macOS）**    | `readfrog-lite-safari-macos-app.zip`                                                                                | Apple Silicon (`arm64`) 宿主 App（ad-hoc 签名）  |
+| **Safari（临时扩展）** | `readfrog-lite-safari-mv3.zip`                                                                                      | 通用未打包扩展目录                               |
+| **油猴脚本**           | [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) | 点击即可由 Tampermonkey / Violentmonkey 一键安装 |
+| **校验文件**           | `SHA256SUMS.txt`                                                                                                    | 所有产物的 SHA-256 校验和                        |
+
+### 1. Chrome
+
+1. 下载并解压 `readfrog-lite-chrome-mv3.zip` 到一个固定目录（后续勿删除该目录）。
+2. 地址栏打开 `chrome://extensions`，右上角开启「**开发者模式**」。
+3. 点击「**加载已解压的扩展程序**」，选择解压后的目录（包含 `manifest.json` 的那一层）。
+
+### 2. Edge
+
+1. 下载并解压 `readfrog-lite-edge-mv3.zip` 到固定目录。
+2. 地址栏打开 `edge://extensions`，左下角开启「**开发人员模式**」。
+3. 点击「**加载解压缩的扩展**」，选择解压后的目录。
+
+### 3. Firefox
+
+1. 下载 `readfrog-lite-firefox-mv3.zip`。
+2. 地址栏打开 `about:debugging#/runtime/this-firefox`。
+3. 点击「**临时载入附加组件…**」，直接选择该 `.zip` 文件（或解压后的 `manifest.json`）。
+
+> 说明：由于未经过 Mozilla 签名审核，标准版 Firefox 中临时载入的扩展在**重启浏览器后会移除**。如需长期保留，可使用 Firefox Developer Edition / Nightly（在 `about:config` 中将 `xpinstall.signatures.required` 设为 `false` 后安装），或自行提交签名。
+
+### 4. Safari（macOS）
+
+**方式 A：使用打包好的 App（Apple Silicon `arm64`）**
+
+1. 下载并解压 `readfrog-lite-safari-macos-app.zip`，将 `Read Frog.app` 拖入 `/Applications`。
+2. 首次打开前如遇 Gatekeeper 隔离提示，可在终端执行：
+   ```bash
+   xattr -dr com.apple.quarantine "/Applications/Read Frog.app"
+   ```
+3. 打开一次 `/Applications/Read Frog.app` 以完成系统注册。
+4. 在 Safari 中打开 **设置 > 高级**，勾选「**显示网页开发者功能**」。
+5. 在菜单栏 **开发者** 中勾选「**允许未签名的扩展**」。
+6. 打开 **Safari > 设置 > 扩展**，勾选启用 **Read Frog**。
+
+**方式 B：直接加载未打包扩展目录（临时加载，兼容 Intel Mac）**
+
+1. 下载并解压 `readfrog-lite-safari-mv3.zip`。
+2. 在 Safari 开启 **设置 > 高级 > 显示网页开发者功能**。
+3. 打开 **Safari > 设置 > 开发者 > 添加临时扩展…**，选择解压后的目录。
+
+> 说明：ad-hoc 未签名扩展在 Safari 重启后可能需要重新勾选「允许未签名的扩展」。Intel Mac 或需要用自己的 Apple 开发者证书永久签名的用户，请按下方源码方式执行 `pnpm install:safari`。
+
+### 5. 油猴脚本（Tampermonkey / Violentmonkey）
+
+- **一键安装**：先安装 Tampermonkey 或 Violentmonkey，然后直接点击直链 [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) 即可弹出安装页。
+- **手动导入**：下载 `read-frog.user.js` 后，在脚本管理器「实用工具 / 添加新脚本」中导入或粘贴内容保存。
+- **使用方式**：安装后脚本菜单提供「翻译 / 恢复当前页面 (`Alt+T`)」与「打开陪读蛙设置」（Shadow DOM 弹窗）。独立于浏览器扩展，翻译支持免费 Google Translate 与 OpenAI 兼容 LLM，TTS 支持浏览器内置语音及 Gemini / Grok / OpenAI 兼容接口（含音色拉取与试听）。
+
+---
+
+## 从源码自行构建
 
 环境要求：Node.js 26+、`pnpm`（项目内置 `packageManager: pnpm@12.30.1`）。
 
@@ -34,60 +98,34 @@
 pnpm install
 ```
 
-### 1. Chrome / Edge / Firefox 扩展
+### Chrome / Edge / Firefox 扩展
 
 ```bash
 pnpm build          # Chrome MV3 -> .output/chrome-mv3
 pnpm build:edge     # Edge MV3   -> .output/edge-mv3
 pnpm build:firefox  # Firefox MV3 -> .output/firefox-mv3
+pnpm dev            # Chrome 开发调试
 ```
 
-在 Chrome / Edge 中打开扩展管理页，开启「开发者模式」，点击「加载已解压的扩展程序」，选择 `.output/chrome-mv3`（或 `.output/edge-mv3`）。
-
-开发调试：
+### Safari 扩展（macOS）
 
 ```bash
-pnpm dev
+pnpm build:safari    # 仅生成 .output/safari-mv3
+pnpm package:safari  # 构建并生成 Xcode 工程：.output/safari-xcode/Read Frog/Read Frog.xcodeproj
+pnpm install:safari  # 一键构建、打包、编译、覆盖安装到 /Applications 并重新注册 Safari 扩展
 ```
 
-### 2. Safari 扩展（macOS）
+如需自定义 Bundle ID 或使用个人 Apple 开发者团队签名，可通过环境变量覆盖：
 
 ```bash
-pnpm build:safari    # 生成 .output/safari-mv3
-pnpm package:safari  # 构建并调用 xcrun safari-web-extension-packager 生成 Xcode 工程
+SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm install:safari
 ```
 
-生成工程位于 `.output/safari-xcode/Read Frog/Read Frog.xcodeproj`。如需使用其他 Bundle ID，可通过环境变量覆盖：
-
-```bash
-SAFARI_BUNDLE_ID=com.example.ReadFrog pnpm package:safari
-```
-
-无签名本地编译验证：
-
-```bash
-xcodebuild -project ".output/safari-xcode/Read Frog/Read Frog.xcodeproj" \
-  -scheme "Read Frog" -configuration Debug \
-  CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" build
-```
-
-在 Safari 中测试：
-
-1. 打开 **Safari > 设置 > 高级**，勾选「显示网页开发者功能」。
-2. 在 **开发者** 菜单中勾选「允许未签名的扩展」。
-3. 运行 Xcode 生成的应用并在 **Safari > 设置 > 扩展** 中启用；或使用 **添加临时扩展…** 直接选择 `.output/safari-mv3`。
-
-### 3. 油猴脚本（Tampermonkey）
+### 油猴脚本
 
 ```bash
 pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 30 kB / 10 kB gzip）
 ```
-
-将 `.output/userscript/read-frog.user.js` 导入 Tampermonkey：
-
-- 使用 `GM_getValue` / `GM_setValue` 存储配置，`GM_xmlhttpRequest` 跨域请求，零侵入独立于浏览器扩展代码。
-- 菜单提供「翻译 / 恢复当前页面 (`Alt+T`)」与「打开陪读蛙设置」（Shadow DOM 弹窗）。
-- 翻译支持免费 Google Translate 与 OpenAI 兼容 LLM；TTS 支持浏览器内置语音与 Gemini / Grok / OpenAI 兼容接口（含音色拉取与试听）。
 
 ---
 

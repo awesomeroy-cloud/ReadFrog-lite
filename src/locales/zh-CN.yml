@@ -1960,6 +1960,22 @@ options:
         fetchButton: 获取音色列表
         fetching: 获取中…
         fetchedCount: 已获取 $1 个音色
+        dialog:
+          title: 音色列表
+          description: 试听并选择一个音色应用到当前语音服务。
+          searchPlaceholder: 搜索音色名称、ID 或语言…
+          refresh: 刷新
+          retry: 重试
+          empty: 未找到可用音色
+          multilingual: 多语言
+          languageUnknown: —
+          columns:
+            name: 音色名称
+            language: 语言
+            preview: 试听
+            action: 选择
+          select: 选择
+          selected: 已选择
       preview:
         title: 试听测试
         description: 发送短文本试听以验证地址、密钥和音色是否正常。
