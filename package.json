@@ -1,6 +1,6 @@
 {
   "name": "@read-frog/extension",
-  "version": "1.72.0",
+  "version": "2.0.0",
   "private": true,
   "description": "Read Frog browser extension for language learning",
   "type": "module",
@@ -33,6 +33,8 @@
     "zip:edge": "wxt zip -b edge",
     "zip:firefox": "wxt zip -b firefox --mv3",
     "zip:all": "pnpm zip && pnpm zip:edge && pnpm zip:firefox",
+    "version:bump": "node scripts/bump-version.mjs",
+    "push": "node scripts/bump-version.mjs --if-unchanged --commit && git push origin main",
     "prepare": "husky"
   },
   "dependencies": {

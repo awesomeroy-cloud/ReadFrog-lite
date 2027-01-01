@@ -278,27 +278,26 @@ export function ProviderSection() {
             />
           </ConfigItem>
 
-          {customProvider !== "grok" && (
-            <ConfigItem
-              id="tts-model"
-              title={i18n.t("options.tts.provider.model.title")}
-              description={i18n.t("options.tts.provider.model.description")}
-            >
-              <div className="flex w-80 shrink-0 flex-col gap-1.5">
-                <Input
-                  list={`tts-models-${customProvider}`}
-                  placeholder={TTS_PROVIDER_DEFAULTS[customProvider].model}
-                  value={ttsConfig.custom.model}
-                  onChange={(e) => updateCustom({ model: e.target.value })}
-                />
-                <datalist id={`tts-models-${customProvider}`}>
-                  {TTS_RECOMMENDED_MODELS[customProvider].map((modelId) => (
-                    <option key={modelId} value={modelId} />
-                  ))}
-                </datalist>
-              </div>
-            </ConfigItem>
-          )}
+          <ConfigItem
+            id="tts-model"
+            title={i18n.t("options.tts.provider.model.title")}
+            description={i18n.t("options.tts.provider.model.description")}
+          >
+            <div className="flex w-80 shrink-0 flex-col gap-1.5">
+              <Input
+                list={`tts-models-${customProvider}`}
+                placeholder={TTS_PROVIDER_DEFAULTS[customProvider].model}
+                value={ttsConfig.custom.model}
+                onChange={(e) => updateCustom({ model: e.target.value })}
+                onBlur={(e) => updateCustom({ model: e.target.value.trim() })}
+              />
+              <datalist id={`tts-models-${customProvider}`}>
+                {TTS_RECOMMENDED_MODELS[customProvider].map((modelId) => (
+                  <option key={modelId} value={modelId} />
+                ))}
+              </datalist>
+            </div>
+          </ConfigItem>
 
           <ConfigItem
             id="tts-custom-voice"

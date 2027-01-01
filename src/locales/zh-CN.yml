@@ -1952,8 +1952,8 @@ options:
         placeholder: 输入 API Key
         reusingHint: 正在复用 $1 的密钥
       model:
-        title: 模型
-        description: 可选择推荐模型，或直接输入自定义模型名。
+        title: 模型（可选）
+        description: 可选择推荐模型或输入自定义模型名；留空则使用当前协议默认模型。
       voice:
         title: 音色
         description: 可选择常用音色，或直接输入任意音色 ID。

@@ -86,7 +86,12 @@ Download the build for your browser from the [latest Release](https://github.com
 
 - **One-click install**: With Tampermonkey or Violentmonkey installed, open [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) to trigger the install prompt.
 - **Manual import**: Download `read-frog.user.js` and import it from your userscript manager's utilities/import menu.
-- **Usage**: Menu commands provide **Toggle page translation (`Alt+T`)** and **Settings** (Shadow DOM modal). Completely independent from the WXT extension build, using `GM_getValue` / `GM_setValue` and `GM_xmlhttpRequest` with Google Translate / OpenAI-compatible translation and browser / Gemini / Grok / OpenAI-compatible TTS.
+- **Usage**: Menu commands and the authentic edge-docked Read Frog floating button provide **Toggle page translation (`Alt+T`)**, **Bilingual / Translation-only switch**, and **Settings** (light/dark adaptive 3-tab Shadow DOM modal).
+- **Architecture (~658 kB / 217 kB gzip, zero React runtime)**:
+  - **Reuses the real extension engine**: Bundles Read Frog's production `PageTranslationManager`, built-in site rules, inline-atom protection (KaTeX/MathJax/code/links), and all 8 official translation node style presets for 1:1 visual & layout fidelity
+  - **Fast batching & persistent cache**: 20ms micro-batch coalescing (Google marker batch / DeepL native batch / LLM JSON batch with per-item fallback), in-flight dedup, L1 memory LRU + L2 IndexedDB persistent cache (14-day TTL), and fast Unicode script language filtering
+  - **5 translation providers & multi-protocol TTS**: Google Translate / DeepL / OpenAI-compatible / Gemini / Claude; browser speech plus Gemini / Grok / OpenAI-compatible TTS with in-modal voice picker (search, language badge, per-row `forcedVoice` preview, select)
+  - **Site rules & sync**: Auto-translate / blacklist domain rules, JSON import/export, and cross-tab sync via `GM_addValueChangeListener`
 
 ---
 
@@ -124,7 +129,7 @@ SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm 
 ### Tampermonkey Userscript
 
 ```bash
-pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~30 kB / 10 kB gzip)
+pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~658 kB / 217 kB gzip)
 ```
 
 ---
@@ -133,11 +138,11 @@ pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~30 kB / 10 kB
 
 Set **Base URL** to the version prefix only (no endpoint path or trailing slash):
 
-| Protocol              | Default Base URL                                   | Endpoint Path                     | Notes                                                                                            |
-| :-------------------- | :------------------------------------------------- | :-------------------------------- | :----------------------------------------------------------------------------------------------- |
-| **Google Gemini**     | `https://generativelanguage.googleapis.com/v1beta` | `/models/{model}:generateContent` | Wraps returned PCM/L16 audio as WAV                                                              |
-| **xAI Grok**          | `https://api.x.ai/v1`                              | `/tts` & `/tts/voices`            | Model input hidden, supports live voice list fetch, normalizes `language` (`zh` / `en` / `auto`) |
-| **OpenAI-compatible** | `https://api.openai.com/v1`                        | `/audio/speech`                   | Works with OpenAI, proxies, and local servers (`localhost` / `127.0.0.1` allow empty API key)    |
+| Protocol              | Default Base URL                                   | Endpoint Path                     | Notes                                                                                                                             |
+| :-------------------- | :------------------------------------------------- | :-------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
+| **Google Gemini**     | `https://generativelanguage.googleapis.com/v1beta` | `/models/{model}:generateContent` | Wraps returned PCM/L16 audio as WAV                                                                                               |
+| **xAI Grok**          | `https://api.x.ai/v1`                              | `/tts` & `/tts/voices`            | Model is optional (defaults to `grok-voice-latest`), supports live voice list fetch, normalizes `language` (`zh` / `en` / `auto`) |
+| **OpenAI-compatible** | `https://api.openai.com/v1`                        | `/audio/speech`                   | Works with OpenAI, proxies, and local servers (`localhost` / `127.0.0.1` allow empty API key)                                     |
 
 ---
 

@@ -18,6 +18,16 @@ else
   echo "✅ No local link overrides found in pnpm-lock.yaml."
 fi
 
+if [ "${SKIP_VERSION_BUMP:-0}" != "1" ] && git rev-parse --verify origin/main >/dev/null 2>&1; then
+  HEAD_VER=$(git show HEAD:package.json 2>/dev/null | node -e "const fs=require('fs');const s=fs.readFileSync(0,'utf8');console.log(s?JSON.parse(s).version:'')" 2>/dev/null || echo "")
+  REMOTE_VER=$(git show origin/main:package.json 2>/dev/null | node -e "const fs=require('fs');const s=fs.readFileSync(0,'utf8');console.log(s?JSON.parse(s).version:'')" 2>/dev/null || echo "")
+  if [ -n "$HEAD_VER" ] && [ -n "$REMOTE_VER" ] && [ "$HEAD_VER" = "$REMOTE_VER" ]; then
+    echo "❌ Version unchanged since origin/main ($HEAD_VER)."
+    echo "Use 'pnpm push' (or 'pnpm version:bump') to auto-increment by +0.1 before pushing."
+    exit 1
+  fi
+fi
+
 pnpm exec nx fmt:check
 pnpm exec nx lint
 # pnpm exec nx build

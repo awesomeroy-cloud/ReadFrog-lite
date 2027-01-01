@@ -2089,8 +2089,8 @@ options:
         placeholder: Enter API key
         reusingHint: Reusing key from $1
       model:
-        title: Model
-        description: Choose a recommended model or type any custom model ID.
+        title: Model (optional)
+        description: Choose a recommended model or enter a custom model ID; leave blank to use the provider default.
       voice:
         title: Voice
         description: Choose a preset voice or type any voice ID.

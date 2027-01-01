@@ -27,3 +27,8 @@ declare function GM_xmlhttpRequest<T = unknown>(
   abort?: () => void
 }
 declare function GM_registerMenuCommand(name: string, fn: () => void): number
+declare function GM_addValueChangeListener(
+  name: string,
+  callback: (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void,
+): number
+declare const __USERSCRIPT_VERSION__: string | undefined

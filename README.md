@@ -86,7 +86,12 @@
 
 - **一键安装**：先安装 Tampermonkey 或 Violentmonkey，然后直接点击直链 [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) 即可弹出安装页。
 - **手动导入**：下载 `read-frog.user.js` 后，在脚本管理器「实用工具 / 添加新脚本」中导入或粘贴内容保存。
-- **使用方式**：安装后脚本菜单提供「翻译 / 恢复当前页面 (`Alt+T`)」与「打开陪读蛙设置」（Shadow DOM 弹窗）。独立于浏览器扩展，翻译支持免费 Google Translate 与 OpenAI 兼容 LLM，TTS 支持浏览器内置语音及 Gemini / Grok / OpenAI 兼容接口（含音色拉取与试听）。
+- **使用方式**：安装后脚本菜单与右侧悬浮球（与插件一致的边缘收起样式 + 真蛙图标）提供「翻译 / 恢复当前页面 (`Alt+T`)」、「切换双语/仅译文」与「打开陪读蛙设置」（3 标签 Shadow DOM 弹窗，自适应浅/深色）。
+- **核心架构（约 658 kB / 217 kB gzip，零 React 依赖）**：
+  - **100% 复用插件版核心排版引擎**：直接接入 `PageTranslationManager`、官方 `built-in` 站点规则、`inline-atoms` 行内公式/代码保护、以及官方 8 套译文样式（`default` / `textColor` / `blockquote` / `weakened` / `dashedLine` / `border` / `background` / `blur`），视觉与排版细节和插件版完全一致
+  - **高速合批与持久缓存**：20ms 微批合并请求（Google 分隔符合批 / DeepL 原生批量 / LLM JSON 批量，标记异常自动单条回退）+ 请求去重 + L1 内存 LRU（2,000 条）与 L2 IndexedDB 持久缓存（14 天 TTL / 10,000 条上限）+ Unicode 极速语种预筛
+  - **5 种翻译协议 & 多协议 TTS**：支持 Google 免费翻译 / DeepL / OpenAI 兼容 / Gemini / Claude；TTS 支持浏览器内置语音及 Gemini / Grok / OpenAI 兼容接口（含音色列表弹窗搜索、语言标签、逐行 `forcedVoice` 试听与选择）
+  - **站点规则与配置管理**：支持自动翻译/黑名单域名、配置 JSON 导入导出与跨标签同步（`GM_addValueChangeListener`）
 
 ---
 
@@ -124,7 +129,7 @@ SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm 
 ### 油猴脚本
 
 ```bash
-pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 30 kB / 10 kB gzip）
+pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 658 kB / 217 kB gzip）
 ```
 
 ---
@@ -133,11 +138,11 @@ pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 30 kB
 
 所有自定义 TTS 的 **Base URL** 只需填到版本前缀，不要包含接口路径或末尾斜杠：
 
-| 协议              | 默认 Base URL                                      | 拼接路径                          | 说明                                                                                             |
-| :---------------- | :------------------------------------------------- | :-------------------------------- | :----------------------------------------------------------------------------------------------- |
-| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta` | `/models/{model}:generateContent` | 自动将返回的 PCM/L16 音频封装为 WAV 播放                                                         |
-| **xAI Grok**      | `https://api.x.ai/v1`                              | `/tts` & `/tts/voices`            | 界面隐藏 Model 输入，支持在线获取音色列表，自动规范化 `language` 参数（如 `zh` / `en` / `auto`） |
-| **OpenAI 兼容**   | `https://api.openai.com/v1`                        | `/audio/speech`                   | 适用于官方 OpenAI、中转站及本地服务（`localhost` / `127.0.0.1` 可留空 API Key）                  |
+| 协议              | 默认 Base URL                                      | 拼接路径                          | 说明                                                                                                                    |
+| :---------------- | :------------------------------------------------- | :-------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta` | `/models/{model}:generateContent` | 自动将返回的 PCM/L16 音频封装为 WAV 播放                                                                                |
+| **xAI Grok**      | `https://api.x.ai/v1`                              | `/tts` & `/tts/voices`            | Model 可选（留空默认 `grok-voice-latest`），支持在线获取音色列表，自动规范化 `language` 参数（如 `zh` / `en` / `auto`） |
+| **OpenAI 兼容**   | `https://api.openai.com/v1`                        | `/audio/speech`                   | 适用于官方 OpenAI、中转站及本地服务（`localhost` / `127.0.0.1` 可留空 API Key）                                         |
 
 ---
 
