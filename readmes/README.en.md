@@ -86,7 +86,13 @@ Download the build for your browser from the [latest Release](https://github.com
 
 - **One-click install**: With Tampermonkey or Violentmonkey installed, open [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) to trigger the install prompt.
 - **Manual import**: Download `read-frog.user.js` and import it from your userscript manager's utilities/import menu.
-- **Usage**: Menu commands provide **Toggle page translation (`Alt+T`)** and **Settings** (Shadow DOM modal). Completely independent from the WXT extension build, using `GM_getValue` / `GM_setValue` and `GM_xmlhttpRequest` with Google Translate / OpenAI-compatible translation and browser / Gemini / Grok / OpenAI-compatible TTS.
+- **Usage**: Menu commands and the draggable floating ball provide **Toggle page translation (`Alt+T`)**, **AI page chat (`Alt+C`)**, and **Settings** (4-tab Shadow DOM modal).
+- **Capabilities (~92 kB / 27 kB gzip, zero React dependencies)**:
+  - **High-speed batched engine**: 20ms micro-batch coalescing (Google marker batch / DeepL native batch / LLM JSON batch with automatic per-item fallback), L1 memory + L2 IndexedDB persistent cache (14-day TTL), in-flight dedup, same-language pre-filter, and `MutationObserver` support
+  - **5 translation providers & 5 styles**: Google Translate / DeepL / OpenAI-compatible / Gemini / Claude; bilingual or translation-only mode plus site auto-translate & blacklist rules
+  - **Streaming selection AI & chat drawer**: Editable custom AI actions (SSE streaming + XSS-safe Markdown + abort); `Alt+C` in-page chat drawer with page context toggle and reply read-aloud
+  - **YouTube & Bilibili bilingual subtitles**: `@run-at document-start` non-destructive caption interception, 15-cue look-ahead batched pre-translation, video overlay, and bilingual SRT export
+  - **Full TTS & config management**: Browser speech plus Gemini / Grok / OpenAI-compatible endpoints (in-modal voice picker with search & preview, speed control, JSON import/export, and cross-tab sync)
 
 ---
 
@@ -124,7 +130,7 @@ SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm 
 ### Tampermonkey Userscript
 
 ```bash
-pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~30 kB / 10 kB gzip)
+pnpm build:userscript  # -> .output/userscript/read-frog.user.js (~92 kB / 27 kB gzip)
 ```
 
 ---
