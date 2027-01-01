@@ -165,4 +165,5 @@ pnpm test
 ## Credits & License
 
 - Forked from [mengxi-ream/read-frog](https://github.com/mengxi-ream/read-frog).
+- This repository is a personal lightweight fork and **does not accept pull requests**.
 - Licensed under [GPL-3.0](../LICENSE).

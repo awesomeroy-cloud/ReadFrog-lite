@@ -166,4 +166,5 @@ pnpm test          # Vitest 单元测试
 ## 致谢与许可证
 
 - 本项目 Fork 自 [mengxi-ream/read-frog](https://github.com/mengxi-ream/read-frog)。
+- 本项目仅作个人精简维护，**不接受外部 Pull Request**。
 - 遵循 [GPL-3.0](./LICENSE) 开源协议。
