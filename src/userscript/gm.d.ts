@@ -14,7 +14,6 @@ interface GMXmlHttpRequestDetails<T = unknown> {
   responseType?: "arraybuffer" | "blob" | "json" | "text"
   timeout?: number
   onload?: (response: GMXmlHttpRequestResponse<T>) => void
-  onprogress?: (response: GMXmlHttpRequestResponse<T>) => void
   onerror?: (error: unknown) => void
   ontimeout?: () => void
   onabort?: () => void
@@ -28,8 +27,3 @@ declare function GM_xmlhttpRequest<T = unknown>(
   abort?: () => void
 }
 declare function GM_registerMenuCommand(name: string, fn: () => void): number
-declare function GM_addValueChangeListener<T = unknown>(
-  name: string,
-  callback: (name: string, oldValue: T, newValue: T, remote: boolean) => void,
-): number
-declare const unsafeWindow: Window & typeof globalThis

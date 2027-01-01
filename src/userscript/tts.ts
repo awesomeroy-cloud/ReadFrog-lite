@@ -1,12 +1,8 @@
 import type { UserscriptConfig } from "./platform/storage"
-import type { CustomTTSProvider } from "@/types/config/tts-providers"
+import type { CustomTTSProvider } from "@/types/config/tts"
 import type { CustomTTSListVoicesResponse } from "@/types/tts-synthesize"
 import type { FetchLike } from "@/utils/server/custom-tts/synthesize"
-import {
-  listCustomTTSVoices,
-  ratePercentToOpenAISpeed,
-  synthesizeCustomTTS,
-} from "@/utils/server/custom-tts/synthesize"
+import { listCustomTTSVoices, synthesizeCustomTTS } from "@/utils/server/custom-tts/synthesize"
 import { splitTextByUtf8Bytes } from "@/utils/server/edge-tts/chunk"
 import { gmFetch } from "./platform/http"
 
@@ -49,7 +45,6 @@ export class UserscriptTTS {
   async synthesize(
     text: string,
     config: UserscriptConfig,
-    options?: { forcedVoice?: string },
   ): Promise<{ audio: ArrayBuffer; contentType: string }> {
     const provider = config.tts.provider as CustomTTSProvider
     const result = await synthesizeCustomTTS(
@@ -60,9 +55,8 @@ export class UserscriptTTS {
           baseURL: config.tts.baseURL,
           apiKey: config.tts.apiKey,
           model: config.tts.model,
-          voice: options?.forcedVoice?.trim() || config.tts.voice,
+          voice: config.tts.voice,
           language: "auto",
-          speed: ratePercentToOpenAISpeed(config.tts.rate),
         },
       },
       this.fetcher,
@@ -73,27 +67,22 @@ export class UserscriptTTS {
     return { audio: result.audio, contentType: result.contentType }
   }
 
-  async play(
-    text: string,
-    config: UserscriptConfig,
-    options?: { forcedVoice?: string },
-  ): Promise<void> {
+  async play(text: string, config: UserscriptConfig): Promise<void> {
     this.stop()
     const currentRun = this.runId
     const trimmed = text.trim()
     if (!trimmed) return
 
     if (config.tts.provider === "browser") {
-      await this.playBrowserSpeech(trimmed, config.tts.rate, currentRun)
+      await this.playBrowserSpeech(trimmed, currentRun)
       return
     }
 
     const chunks = splitTextByUtf8Bytes(trimmed)
     for (let i = 0; i < chunks.length; i++) {
       if (currentRun !== this.runId) return
-      const currentPromise = this.synthesize(chunks[i]!, config, options)
-      const nextPromise =
-        i + 1 < chunks.length ? this.synthesize(chunks[i + 1]!, config, options) : null
+      const currentPromise = this.synthesize(chunks[i]!, config)
+      const nextPromise = i + 1 < chunks.length ? this.synthesize(chunks[i + 1]!, config) : null
       void nextPromise?.catch(() => {})
       const chunk = await currentPromise
       if (currentRun !== this.runId) return
@@ -139,7 +128,7 @@ export class UserscriptTTS {
     })
   }
 
-  private playBrowserSpeech(text: string, ratePercent: number, runId: number): Promise<void> {
+  private playBrowserSpeech(text: string, runId: number): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const synth = globalThis.speechSynthesis
       if (!synth) {
@@ -147,7 +136,6 @@ export class UserscriptTTS {
         return
       }
       const utterance = new SpeechSynthesisUtterance(text)
-      utterance.rate = Math.max(0.5, Math.min(2.0, 1 + ratePercent / 100))
       utterance.onend = () => resolve()
       utterance.onerror = (event) => {
         if (runId !== this.runId) {

@@ -86,13 +86,7 @@
 
 - **一键安装**：先安装 Tampermonkey 或 Violentmonkey，然后直接点击直链 [`read-frog.user.js`](https://github.com/awesomeroy-cloud/ReadFrog-lite/releases/latest/download/read-frog.user.js) 即可弹出安装页。
 - **手动导入**：下载 `read-frog.user.js` 后，在脚本管理器「实用工具 / 添加新脚本」中导入或粘贴内容保存。
-- **使用方式**：安装后脚本菜单与页边悬浮球提供「翻译 / 恢复当前页面 (`Alt+T`)」、「AI 网页对话 (`Alt+C`)」与「设置」（4 标签 Shadow DOM 弹窗）。
-- **核心能力（约 92 kB / 27 kB gzip，零 React 依赖）**：
-  - **高速合批引擎**：20ms 微批合并请求（Google 分隔符合批 / DeepL 原生批量 / LLM JSON 批量，异常自动单条回退）、L1 内存 + L2 IndexedDB 持久缓存（14 天 TTL）、并发去重、目标语言预筛与 `MutationObserver` 动态监听
-  - **5 种翻译协议 + 5 种译文样式**：Google 免费翻译 / DeepL / OpenAI 兼容 / Gemini / Claude；支持双语对照、仅译文及站点自动翻译/黑名单规则
-  - **流式划词 AI & 侧边栏对话**：可编辑自定义 AI 指令（SSE 流式输出 + Markdown 安全渲染 + 停止生成）；`Alt+C` 页内侧边栏支持携带正文上下文多轮对话与朗读
-  - **YouTube / Bilibili 双语字幕**：`@run-at document-start` 无侵入拦截字幕接口，预翻译未来 15 条并支持导出双语 SRT
-  - **完整 TTS 与配置管理**：支持浏览器内置语音及 Gemini / Grok / OpenAI 兼容接口（含音色列表弹窗搜索与试听、语速调节、配置 JSON 导入导出与跨标签同步）
+- **使用方式**：安装后脚本菜单提供「翻译 / 恢复当前页面 (`Alt+T`)」与「打开陪读蛙设置」（Shadow DOM 弹窗）。独立于浏览器扩展，翻译支持免费 Google Translate 与 OpenAI 兼容 LLM，TTS 支持浏览器内置语音及 Gemini / Grok / OpenAI 兼容接口（含音色拉取与试听）。
 
 ---
 
@@ -130,7 +124,7 @@ SAFARI_BUNDLE_ID=com.example.ReadFrog SAFARI_DEVELOPMENT_TEAM=YOUR_TEAM_ID pnpm 
 ### 油猴脚本
 
 ```bash
-pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 92 kB / 27 kB gzip）
+pnpm build:userscript  # 输出 .output/userscript/read-frog.user.js（约 30 kB / 10 kB gzip）
 ```
 
 ---
