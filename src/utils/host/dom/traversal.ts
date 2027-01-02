@@ -1,5 +1,6 @@
 import type { Config } from "@/types/config/config"
 import type { TransNode } from "@/types/dom"
+import type { ResolvedSiteRule } from "@/utils/site-rules/resolve"
 import {
   BLOCK_ATTRIBUTE,
   INLINE_ATTRIBUTE,
@@ -7,19 +8,17 @@ import {
   WALKED_ATTRIBUTE,
 } from "@/utils/constants/dom-labels"
 import { DEFAULT_WALK_BUDGET_MS, yieldToMain } from "@/utils/scheduler"
+import { getDocumentSiteRule } from "@/utils/site-rules/effective"
 import {
+  evaluateWalkElementAccess,
   hasDirectProse,
   isDontWalkIntoAndDontTranslateAsChildElement,
   isForceBlockTagElement,
   isHTMLElement,
   isShallowBlockHTMLElement,
   isShallowInlineHTMLElement,
-  isSiteRuleForceBlockNodeElement,
-  isSiteRuleForceInlineNodeElement,
   isTextNode,
   isTranslatedWrapperNode,
-  isWalkBlockedElement,
-  isWithinIncludeScope,
   setNaturalTransNodeKind,
 } from "./filter"
 import { prepareLatexmlTextBoxes } from "./latexml-text-box"
@@ -83,14 +82,14 @@ export function extractTextContent(
     return ""
   }
 
-  const childNodes = [...node.childNodes]
-  return childNodes.reduce((text: string, child: Node): string => {
+  let text = ""
+  for (let child = node.firstChild; child; child = child.nextSibling) {
     // TODO: support SVGElement in the future
     if (isTextNode(child) || isHTMLElement(child)) {
-      return text + extractTextContent(child, config, options)
+      text += extractTextContent(child, config, options)
     }
-    return text
-  }, "")
+  }
+  return text
 }
 
 export interface WalkResult {
@@ -103,6 +102,16 @@ export interface WalkResult {
 export interface WalkCallbacks {
   /** Invoked for each element the walk refuses to descend into. */
   onBlockedElement?: (element: HTMLElement) => void
+  /** Invoked for each open shadow root encountered during the walk. */
+  onShadowRoot?: (shadowRoot: ShadowRoot) => void
+  /**
+   * Optional sink filled with top-level paragraph units discovered during the
+   * walk (including top-level paragraphs inside shadow roots), eliminating the
+   * redundant post-walk `querySelectorAll` + `closest()` full-tree pass.
+   */
+  topLevelParagraphs?: HTMLElement[]
+  /** Invoked once upon full walk completion with `topLevelParagraphs`. */
+  onTopLevelParagraphsReady?: (paragraphs: HTMLElement[]) => void
 }
 
 export interface ChunkedWalkOptions extends WalkCallbacks {
@@ -117,132 +126,210 @@ const SKIPPED_WALK_RESULT: WalkResult = {
   isInlineBlockCard: false,
 }
 
-/**
- * Makes an inline-block child a block node because it shares a row with cards:
- * one with a single text (no description, say) is a card too. As inline, its
- * translation would land beside it and push the next cards out of the row.
- */
-function labelAsCard(child: HTMLElement, config: Config): boolean {
-  if (
-    window.getComputedStyle(child).display !== "inline-block" ||
-    isSiteRuleForceInlineNodeElement(child, config)
-  ) {
-    return false
-  }
-  child.removeAttribute(INLINE_ATTRIBUTE)
-  child.setAttribute(BLOCK_ATTRIBUTE, "")
-  return true
+interface PendingWalkWrite {
+  element: HTMLElement
+  walkId: string
+  isParagraph: boolean
+  isBlock: boolean
+  isInline: boolean
+  flushed: boolean
 }
 
-/**
- * Recursive generator holding the single copy of the labeling logic. Each
- * `yield` (one per element, BEFORE any attribute write) is a potential pause
- * point for the chunked driver; `yield*` delegation preserves the post-order
- * dataflow (a parent's paragraph label depends on every child's isInlineNode,
- * and forceBlock propagates child → parent).
- *
- * Precondition: `element` already passed the blocked check.
- */
-function* walkNode(
+interface InlineChildRecord {
+  element: HTMLElement
+  display: string
+  write: PendingWalkWrite
+}
+
+interface WalkStackFrame {
+  element: HTMLElement
+  computedStyle: CSSStyleDeclaration
+  isBesideProse: boolean | undefined
+  insideContentContainer: boolean
+  withinIncludeScope: boolean
+  inShadowRoot: boolean
+  isChildBesideProse: boolean
+  shadowChildren: Element[] | null
+  shadowIdx: number
+  children: ChildNode[]
+  childIdx: number
+  hasText: boolean
+  hasSubtreeText: boolean
+  hasInlineBlockCard: boolean
+  inlineChildren: InlineChildRecord[]
+  forceBlock: boolean
+  write: PendingWalkWrite
+  descendantTopLevelParagraphs: HTMLElement[]
+}
+
+function flushPendingWalkWrites(writes: PendingWalkWrite[]): void {
+  for (let i = 0; i < writes.length; i++) {
+    const w = writes[i]!
+    const el = w.element
+    if (!w.flushed) {
+      el.setAttribute(WALKED_ATTRIBUTE, w.walkId)
+    }
+    if (w.isParagraph) {
+      el.setAttribute(PARAGRAPH_ATTRIBUTE, "")
+    }
+    if (w.isBlock) {
+      if (w.flushed && el.hasAttribute(INLINE_ATTRIBUTE)) {
+        el.removeAttribute(INLINE_ATTRIBUTE)
+      }
+      el.setAttribute(BLOCK_ATTRIBUTE, "")
+    } else if (w.isInline) {
+      el.setAttribute(INLINE_ATTRIBUTE, "")
+    }
+    w.flushed = true
+  }
+  writes.length = 0
+}
+
+function isElementInsideContentContainer(element: HTMLElement): boolean {
+  let current: HTMLElement | null = element.parentElement
+  while (current) {
+    if (current.tagName === "ARTICLE" || current.tagName === "MAIN") {
+      return true
+    }
+    current = current.parentElement
+  }
+  return false
+}
+
+function createWalkFrame(
   element: HTMLElement,
   walkId: string,
-  config: Config,
+  computedStyle: CSSStyleDeclaration,
+  siteRule: ResolvedSiteRule,
+  isBesideProse: boolean | undefined,
+  parentInsideContent: boolean,
+  parentWithinInclude: boolean,
+  inShadowRoot: boolean,
+  sliceWrites: PendingWalkWrite[],
   callbacks: WalkCallbacks,
-  isBesideProse?: boolean,
-): Generator<void, WalkResult> {
-  yield
+): WalkStackFrame {
+  const write: PendingWalkWrite = {
+    element,
+    walkId,
+    isParagraph: false,
+    isBlock: false,
+    isInline: false,
+    flushed: false,
+  }
+  sliceWrites.push(write)
 
-  element.setAttribute(WALKED_ATTRIBUTE, walkId)
-
+  let shadowChildren: Element[] | null = null
   if (element.shadowRoot) {
-    // Snapshot the live HTMLCollection: the chunked driver yields between
-    // elements, and a page mutation during a pause could otherwise shift the
-    // collection and skip an unvisited sibling (which no mutation record would
-    // repair: a record names only the nodes added or removed, and only added
-    // nodes are walked again).
-    for (const child of [...element.shadowRoot.children]) {
-      if (!isHTMLElement(child)) continue
-      if (isWalkBlockedElement(child, config)) {
-        callbacks.onBlockedElement?.(child)
-        continue
-      }
-      yield* walkNode(child, walkId, config, callbacks)
-    }
+    callbacks.onShadowRoot?.(element.shadowRoot)
+    shadowChildren = [...element.shadowRoot.children]
   }
 
-  const isChildBesideProse = hasDirectProse(element)
-  let hasText = false
-  let hasInlineBlockCard = false
-  let inlineChildren: HTMLElement[] = []
-  let forceBlock = false
+  const insideContentContainer =
+    parentInsideContent || element.tagName === "ARTICLE" || element.tagName === "MAIN"
+  const withinIncludeScope =
+    siteRule.includeSelector === null ||
+    parentWithinInclude ||
+    element.matches(siteRule.includeSelector)
 
-  for (const child of [...element.childNodes]) {
-    if (child.nodeType === Node.TEXT_NODE) {
-      if (child.textContent?.trim()) {
-        hasText = true
+  return {
+    element,
+    computedStyle,
+    isBesideProse,
+    insideContentContainer,
+    withinIncludeScope,
+    inShadowRoot,
+    isChildBesideProse: hasDirectProse(element),
+    shadowChildren,
+    shadowIdx: 0,
+    children: [...element.childNodes],
+    childIdx: 0,
+    hasText: false,
+    hasSubtreeText: false,
+    hasInlineBlockCard: false,
+    inlineChildren: [],
+    forceBlock: false,
+    write,
+    descendantTopLevelParagraphs: [],
+  }
+}
+
+function finishWalkFrame(
+  frame: WalkStackFrame,
+  config: Config,
+  siteRule: ResolvedSiteRule,
+  parent: WalkStackFrame | undefined,
+  topLevelSink: HTMLElement[] | undefined,
+  sliceWrites: PendingWalkWrite[],
+): WalkResult {
+  const { element, computedStyle } = frame
+  let { inlineChildren, forceBlock } = frame
+
+  if (frame.hasInlineBlockCard) {
+    const forceInlineSel = siteRule.forceInlineNodeSelector
+    inlineChildren = inlineChildren.filter((child) => {
+      if (
+        child.display !== "inline-block" ||
+        (forceInlineSel !== null && child.element.matches(forceInlineSel))
+      ) {
+        return true
       }
-      continue
-    }
-
-    if (isHTMLElement(child)) {
-      // Evaluate the blocked predicate once per child, here — the recursive
-      // call's precondition replaces the old duplicate entry re-check.
-      if (isWalkBlockedElement(child, config)) {
-        callbacks.onBlockedElement?.(child)
-        continue
+      child.write.isInline = false
+      child.write.isBlock = true
+      if (child.write.flushed) {
+        sliceWrites.push(child.write)
       }
-
-      const result = yield* walkNode(child, walkId, config, callbacks, isChildBesideProse)
-
-      forceBlock = forceBlock || result.forceBlock
-
-      if (result.isInlineNode) {
-        inlineChildren.push(child)
-      }
-      hasInlineBlockCard ||= result.isInlineBlockCard
-    }
+      return false
+    })
   }
 
-  if (hasInlineBlockCard) {
-    inlineChildren = inlineChildren.filter((child) => !labelAsCard(child, config))
-  }
-
-  // The document root must never become a paragraph unit. Walks now start at
-  // documentElement (#1991), and an inline-level child beside <body> — any
-  // unstyled custom element or stray text node injected under <html> defaults
-  // to display:inline — would otherwise label <html> itself as ONE paragraph.
-  // That collapses the whole document into a single observed unit: viewport
-  // gating dies (<html> always intersects), and the translated-region guard's
-  // querySelector becomes a document-wide match that can silently skip the
-  // entire page. Element-level injections still translate via their own
-  // paragraph labels; only bare text nodes directly under <html> (impossible
-  // to author in HTML, script-only) are left untranslated.
-  if (
-    (hasText || inlineChildren.length > 0) &&
+  // The document root must never become a paragraph unit (#1991).
+  const isParagraph =
+    (frame.hasText || inlineChildren.length > 0) &&
     element !== element.ownerDocument.documentElement &&
-    isWithinIncludeScope(element, config)
-  ) {
-    element.setAttribute(PARAGRAPH_ATTRIBUTE, "")
+    frame.withinIncludeScope
+
+  if (isParagraph) {
+    frame.write.isParagraph = true
+  }
+
+  if (topLevelSink) {
+    if (frame.inShadowRoot) {
+      if (isParagraph) {
+        topLevelSink.push(element)
+      } else if (frame.descendantTopLevelParagraphs.length > 0) {
+        topLevelSink.push(...frame.descendantTopLevelParagraphs)
+      }
+    } else if (parent) {
+      if (isParagraph) {
+        parent.descendantTopLevelParagraphs.push(element)
+      } else if (frame.descendantTopLevelParagraphs.length > 0) {
+        parent.descendantTopLevelParagraphs.push(...frame.descendantTopLevelParagraphs)
+      }
+    } else {
+      if (isParagraph) {
+        topLevelSink.push(element)
+      } else if (frame.descendantTopLevelParagraphs.length > 0) {
+        topLevelSink.push(...frame.descendantTopLevelParagraphs)
+      }
+    }
   }
 
   // force block will force the current and ancestor elements to be block node
   forceBlock = forceBlock || isForceBlockTagElement(element, config)
 
-  if (element.textContent?.trim() === "" && !forceBlock) {
+  if (!frame.hasSubtreeText && !forceBlock) {
+    if (frame.write.flushed && frame.write.isParagraph) {
+      sliceWrites.push(frame.write)
+    }
     setNaturalTransNodeKind(element, "none")
     return SKIPPED_WALK_RESULT
   }
 
-  // One computed-style resolution feeds both shallow-shape checks (was up to
-  // four separate getComputedStyle calls per element, #1881).
-  const computedStyle = window.getComputedStyle(element)
   const naturalBlockNode =
-    forceBlock || isShallowBlockHTMLElement(element, computedStyle, config, isBesideProse)
+    forceBlock || isShallowBlockHTMLElement(element, computedStyle, config, frame.isBesideProse)
   const naturalInlineNode =
-    !naturalBlockNode && isShallowInlineHTMLElement(element, computedStyle, config, isBesideProse)
-  // The natural kind decides how translations are laid out, and a card still
-  // sits in a line with its neighbors: as "block" it would put their
-  // translations on a new line and push the next cards out of the row.
+    !naturalBlockNode &&
+    isShallowInlineHTMLElement(element, computedStyle, config, frame.isBesideProse)
   const isInlineBlockCard =
     naturalBlockNode && !forceBlock && computedStyle.display === "inline-block"
   setNaturalTransNodeKind(
@@ -250,17 +337,28 @@ function* walkNode(
     isInlineBlockCard || naturalInlineNode ? "inline" : naturalBlockNode ? "block" : "none",
   )
 
-  const siteRuleForceBlockNode = isSiteRuleForceBlockNodeElement(element, config)
+  const siteRuleForceBlockNode =
+    siteRule.forceBlockNodeSelector !== null && element.matches(siteRule.forceBlockNodeSelector)
   const siteRuleForceInlineNode =
-    !forceBlock && !siteRuleForceBlockNode && isSiteRuleForceInlineNodeElement(element, config)
+    !forceBlock &&
+    !siteRuleForceBlockNode &&
+    siteRule.forceInlineNodeSelector !== null &&
+    element.matches(siteRule.forceInlineNodeSelector)
   const isBlockNode =
     forceBlock || siteRuleForceBlockNode || (!siteRuleForceInlineNode && naturalBlockNode)
   const isInlineNode = !isBlockNode && (siteRuleForceInlineNode || naturalInlineNode)
 
   if (isBlockNode) {
-    element.setAttribute(BLOCK_ATTRIBUTE, "")
+    frame.write.isBlock = true
   } else if (isInlineNode) {
-    element.setAttribute(INLINE_ATTRIBUTE, "")
+    frame.write.isInline = true
+  }
+
+  if (
+    frame.write.flushed &&
+    (frame.write.isParagraph || frame.write.isBlock || frame.write.isInline)
+  ) {
+    sliceWrites.push(frame.write)
   }
 
   return {
@@ -270,6 +368,166 @@ function* walkNode(
   }
 }
 
+/**
+ * Iterative explicit-stack walk with strict read/write separation:
+ * - Zero interleaved `setAttribute` calls during `getComputedStyle` reads
+ *   (eliminates thousands of forced style recalculations on large pages).
+ * - Single `getComputedStyle` per element (shared between block-check and
+ *   layout classification).
+ * - Bottom-up `hasSubtreeText` avoids O(N*D) `element.textContent` copies.
+ * - Top-down `insideContentContainer` & `withinIncludeScope` avoid O(N*D)
+ *   ancestor walks.
+ */
+function runIterativeWalkSync(
+  rootElement: HTMLElement,
+  walkId: string,
+  config: Config,
+  callbacks: WalkCallbacks,
+): WalkResult {
+  const siteRule = getDocumentSiteRule(config)
+  const rootInsideContent = isElementInsideContentContainer(rootElement)
+  const rootAccess = evaluateWalkElementAccess(rootElement, config, siteRule, rootInsideContent)
+  if (rootAccess.blocked) {
+    callbacks.onBlockedElement?.(rootElement)
+    if (callbacks.topLevelParagraphs) {
+      callbacks.onTopLevelParagraphsReady?.(callbacks.topLevelParagraphs)
+    }
+    return SKIPPED_WALK_RESULT
+  }
+
+  const rootWithinInclude =
+    siteRule.includeSelector === null ||
+    rootElement.parentElement?.closest(siteRule.includeSelector) !== null
+
+  const sliceWrites: PendingWalkWrite[] = []
+  const stack: WalkStackFrame[] = [
+    createWalkFrame(
+      rootElement,
+      walkId,
+      rootAccess.computedStyle,
+      siteRule,
+      undefined,
+      rootInsideContent,
+      rootWithinInclude,
+      false,
+      sliceWrites,
+      callbacks,
+    ),
+  ]
+
+  let rootResult: WalkResult = SKIPPED_WALK_RESULT
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+
+    if (frame.shadowChildren !== null && frame.shadowIdx < frame.shadowChildren.length) {
+      const shadowChild = frame.shadowChildren[frame.shadowIdx++]!
+      if (!isHTMLElement(shadowChild)) continue
+      const access = evaluateWalkElementAccess(
+        shadowChild,
+        config,
+        siteRule,
+        frame.insideContentContainer,
+      )
+      if (access.blocked) {
+        callbacks.onBlockedElement?.(shadowChild)
+        continue
+      }
+      stack.push(
+        createWalkFrame(
+          shadowChild,
+          walkId,
+          access.computedStyle,
+          siteRule,
+          undefined,
+          frame.insideContentContainer,
+          frame.withinIncludeScope,
+          true,
+          sliceWrites,
+          callbacks,
+        ),
+      )
+      continue
+    }
+
+    if (frame.childIdx < frame.children.length) {
+      const child = frame.children[frame.childIdx++]!
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent?.trim()) {
+          frame.hasText = true
+          frame.hasSubtreeText = true
+        }
+        continue
+      }
+      if (!isHTMLElement(child)) continue
+
+      const access = evaluateWalkElementAccess(
+        child,
+        config,
+        siteRule,
+        frame.insideContentContainer,
+      )
+      if (access.blocked) {
+        callbacks.onBlockedElement?.(child)
+        // Parity with element.textContent?.trim(): a blocked child (e.g.
+        // notranslate or script) still contributes text to its parent's
+        // textContent, so check it only when parent has no text yet.
+        if (!frame.hasSubtreeText && child.textContent?.trim()) {
+          frame.hasSubtreeText = true
+        }
+        continue
+      }
+
+      stack.push(
+        createWalkFrame(
+          child,
+          walkId,
+          access.computedStyle,
+          siteRule,
+          frame.isChildBesideProse,
+          frame.insideContentContainer,
+          frame.withinIncludeScope,
+          false,
+          sliceWrites,
+          callbacks,
+        ),
+      )
+      continue
+    }
+
+    stack.pop()
+    const parent = stack[stack.length - 1]
+    const result = finishWalkFrame(
+      frame,
+      config,
+      siteRule,
+      parent,
+      callbacks.topLevelParagraphs,
+      sliceWrites,
+    )
+    if (parent && !frame.inShadowRoot) {
+      if (frame.hasSubtreeText) parent.hasSubtreeText = true
+      parent.forceBlock = parent.forceBlock || result.forceBlock
+      if (result.isInlineNode) {
+        parent.inlineChildren.push({
+          element: frame.element,
+          display: frame.computedStyle.display,
+          write: frame.write,
+        })
+      }
+      parent.hasInlineBlockCard ||= result.isInlineBlockCard
+    } else if (!parent) {
+      rootResult = result
+    }
+  }
+
+  flushPendingWalkWrites(sliceWrites)
+  if (callbacks.topLevelParagraphs) {
+    callbacks.onTopLevelParagraphsReady?.(callbacks.topLevelParagraphs)
+  }
+  return rootResult
+}
+
 export function walkAndLabelElement(
   element: HTMLElement,
   walkId: string,
@@ -277,26 +535,15 @@ export function walkAndLabelElement(
   callbacks: WalkCallbacks = {},
 ): WalkResult {
   prepareLatexmlTextBoxes(element, config)
-  if (isWalkBlockedElement(element, config)) {
-    callbacks.onBlockedElement?.(element)
-    return SKIPPED_WALK_RESULT
-  }
-
-  const iterator = walkNode(element, walkId, config, callbacks)
-  let step = iterator.next()
-  while (!step.done) {
-    step = iterator.next()
-  }
-  return step.value
+  return runIterativeWalkSync(element, walkId, config, callbacks)
 }
 
 /**
  * Time-sliced variant of walkAndLabelElement: labels identically, but yields
  * to the main thread whenever a slice's budget is spent so input and
- * rendering stay responsive on huge pages (#1881). Returns `null` when
- * aborted via `shouldContinue`. The generator suspends at element ENTRY
- * (before any attribute write), so an abort never leaves a half-labeled
- * element — the frontier element is simply unwalked.
+ * rendering stay responsive on huge pages (#1881). Deferred per-slice DOM
+ * attribute writes eliminate interleaved style recalculations inside each
+ * slice while keeping aborted walks clean at slice boundaries.
  */
 export async function walkAndLabelElementChunked(
   element: HTMLElement,
@@ -308,23 +555,166 @@ export async function walkAndLabelElementChunked(
 
   if (!shouldContinue()) return null
   prepareLatexmlTextBoxes(element, config)
-  if (isWalkBlockedElement(element, config)) {
+
+  const siteRule = getDocumentSiteRule(config)
+  const rootInsideContent = isElementInsideContentContainer(element)
+  const rootAccess = evaluateWalkElementAccess(element, config, siteRule, rootInsideContent)
+  if (rootAccess.blocked) {
     callbacks.onBlockedElement?.(element)
+    if (callbacks.topLevelParagraphs) {
+      callbacks.onTopLevelParagraphsReady?.(callbacks.topLevelParagraphs)
+    }
     return SKIPPED_WALK_RESULT
   }
 
-  const iterator = walkNode(element, walkId, config, callbacks)
+  const rootWithinInclude =
+    siteRule.includeSelector === null ||
+    element.parentElement?.closest(siteRule.includeSelector) !== null
+
+  const sliceWrites: PendingWalkWrite[] = []
+  const stack: WalkStackFrame[] = [
+    createWalkFrame(
+      element,
+      walkId,
+      rootAccess.computedStyle,
+      siteRule,
+      undefined,
+      rootInsideContent,
+      rootWithinInclude,
+      false,
+      sliceWrites,
+      callbacks,
+    ),
+  ]
+
+  let rootResult: WalkResult = SKIPPED_WALK_RESULT
   let deadline = performance.now() + budgetMs
-  let step = iterator.next()
-  while (!step.done) {
-    if (performance.now() >= deadline) {
-      await yieldToMain()
-      if (!shouldContinue()) return null
-      deadline = performance.now() + budgetMs
+  let enteredInSlice = 1
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!
+
+    if (frame.shadowChildren !== null && frame.shadowIdx < frame.shadowChildren.length) {
+      if (enteredInSlice > 0 && performance.now() >= deadline) {
+        flushPendingWalkWrites(sliceWrites)
+        await yieldToMain()
+        if (!shouldContinue()) return null
+        deadline = performance.now() + budgetMs
+        enteredInSlice = 0
+      }
+
+      const shadowChild = frame.shadowChildren[frame.shadowIdx++]!
+      if (!isHTMLElement(shadowChild)) continue
+      const access = evaluateWalkElementAccess(
+        shadowChild,
+        config,
+        siteRule,
+        frame.insideContentContainer,
+      )
+      if (access.blocked) {
+        callbacks.onBlockedElement?.(shadowChild)
+        continue
+      }
+      stack.push(
+        createWalkFrame(
+          shadowChild,
+          walkId,
+          access.computedStyle,
+          siteRule,
+          undefined,
+          frame.insideContentContainer,
+          frame.withinIncludeScope,
+          true,
+          sliceWrites,
+          callbacks,
+        ),
+      )
+      enteredInSlice++
+      continue
     }
-    step = iterator.next()
+
+    if (frame.childIdx < frame.children.length) {
+      const child = frame.children[frame.childIdx++]!
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (child.textContent?.trim()) {
+          frame.hasText = true
+          frame.hasSubtreeText = true
+        }
+        continue
+      }
+      if (!isHTMLElement(child)) continue
+
+      if (enteredInSlice > 0 && performance.now() >= deadline) {
+        flushPendingWalkWrites(sliceWrites)
+        await yieldToMain()
+        if (!shouldContinue()) return null
+        deadline = performance.now() + budgetMs
+        enteredInSlice = 0
+      }
+
+      const access = evaluateWalkElementAccess(
+        child,
+        config,
+        siteRule,
+        frame.insideContentContainer,
+      )
+      if (access.blocked) {
+        callbacks.onBlockedElement?.(child)
+        if (!frame.hasSubtreeText && child.textContent?.trim()) {
+          frame.hasSubtreeText = true
+        }
+        continue
+      }
+
+      stack.push(
+        createWalkFrame(
+          child,
+          walkId,
+          access.computedStyle,
+          siteRule,
+          frame.isChildBesideProse,
+          frame.insideContentContainer,
+          frame.withinIncludeScope,
+          false,
+          sliceWrites,
+          callbacks,
+        ),
+      )
+      enteredInSlice++
+      continue
+    }
+
+    stack.pop()
+    const parent = stack[stack.length - 1]
+    const result = finishWalkFrame(
+      frame,
+      config,
+      siteRule,
+      parent,
+      callbacks.topLevelParagraphs,
+      sliceWrites,
+    )
+    if (parent && !frame.inShadowRoot) {
+      if (frame.hasSubtreeText) parent.hasSubtreeText = true
+      parent.forceBlock = parent.forceBlock || result.forceBlock
+      if (result.isInlineNode) {
+        parent.inlineChildren.push({
+          element: frame.element,
+          display: frame.computedStyle.display,
+          write: frame.write,
+        })
+      }
+      parent.hasInlineBlockCard ||= result.isInlineBlockCard
+    } else if (!parent) {
+      rootResult = result
+    }
   }
-  return step.value
+
+  flushPendingWalkWrites(sliceWrites)
+  if (callbacks.topLevelParagraphs) {
+    callbacks.onTopLevelParagraphsReady?.(callbacks.topLevelParagraphs)
+  }
+  return rootResult
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { Config } from "@/types/config/config"
 import type { TransNode } from "@/types/dom"
 import type { TagSetFamily } from "@/utils/constants/dom-rules"
+import type { ResolvedSiteRule } from "@/utils/site-rules/resolve"
 import {
   BLOCK_ATTRIBUTE,
   BLOCK_CONTENT_CLASS,
@@ -380,63 +381,50 @@ export function isDontWalkIntoAndDontTranslateAsChildElement(
   element: HTMLElement,
   config: Config,
 ): boolean {
-  // Cheap structural predicates first; the getComputedStyle check runs last
-  // because it can force a style recalculation, and the full-page walk
-  // evaluates this predicate for every element (#1881).
-  //
-  // PRE is in the default set because an authored <pre> holds code, logs or
-  // ASCII art. The browser's own <pre> around a .txt or .md file is let through
-  // by the built-in `readfrog-plain-text-document` rule, which matches on
-  // document type rather than site, so site and user rules can still override it.
-  const dontWalkInvalidTag = getEffectiveTagSet(config, "dontWalkTags").has(element.tagName)
-  if (dontWalkInvalidTag) return true
-
-  // The `hidden` attribute hides only through the UA stylesheet's
-  // `display: none`, so the computed-style check below decides it: author CSS
-  // can show a `hidden` element, as science.nasa.gov does with a
-  // `<div hidden>` set to `display: block` that holds its secondary nav
-  // (#1474). `hidden="until-found"` hides through `content-visibility` instead,
-  // which that check does not read; the browser drops the attribute when it
-  // reveals the content, and the attribute mutation re-walks it then.
-  const dontWalkUntilFound = element.getAttribute("hidden")?.toLowerCase() === "until-found"
-  if (dontWalkUntilFound) return true
-
-  const dontWalkVisuallyHidden = ["sr-only", "visually-hidden"].some((cls) =>
-    element.classList.contains(cls),
-  )
-  if (dontWalkVisuallyHidden) return true
-
-  const dontWalkContent =
-    config.pageTranslation.page.range !== "all" &&
-    getEffectiveTagSet(config, "mainContentIgnoreTags").has(element.tagName) &&
-    !isInsideContentContainer(element)
-  if (dontWalkContent) return true
-
-  const dontWalkCustomElement =
-    !isDontWalkIntoButTranslateAsChildElement(element, config) &&
-    isSiteRuleExcludedElement(element, config)
-  if (dontWalkCustomElement) return true
-
-  const computedStyle = window.getComputedStyle(element)
-  if (usesIconFont(computedStyle.fontFamily)) return true
-  const hidden = computedStyle.display === "none" || computedStyle.visibility === "hidden"
-  return hidden && !isSiteRuleWalkHiddenElement(element, computedStyle, config)
+  const siteRule = getDocumentSiteRule(config)
+  return isDontWalkIntoAndDontTranslateAsChildWithRule(
+    element,
+    config,
+    siteRule,
+    undefined,
+    undefined,
+  ).blocked
 }
 
-/**
- * Whether a site rule asks the walk to enter `element` although its computed
- * style hides it (`walkHiddenSelectors`). The matched element is entered
- * whatever hides it. Below it, only `visibility: hidden` inherited from that
- * region is waived: a descendant the site hides on its own (a mobile-only back
- * button inside a desktop menu) stays out of the walk and of the translated
- * text.
- */
-function isSiteRuleWalkHiddenElement(
+function isSiteRuleExcludedWithRule(element: HTMLElement, siteRule: ResolvedSiteRule): boolean {
+  const { excludeSelector, includeSelector } = siteRule
+  if (excludeSelector === null || !element.matches(excludeSelector)) {
+    return false
+  }
+  if (includeSelector !== null && element.matches(includeSelector)) {
+    return false
+  }
+  return true
+}
+
+function isDontWalkIntoButTranslateAsChildWithRule(
+  element: HTMLElement,
+  siteRule: ResolvedSiteRule,
+): boolean {
+  const isDocumentShell =
+    element === element.ownerDocument.documentElement || element === element.ownerDocument.body
+  const dontWalkClass = element.classList.contains(NOTRANSLATE_CLASS) && !isDocumentShell
+  if (dontWalkClass) return true
+
+  const dontWalkTag = (
+    siteRule.dontWalkButTranslateTags ?? DEFAULT_TAG_SETS.dontWalkButTranslateTags
+  ).has(element.tagName)
+  if (dontWalkTag) return true
+
+  return siteRule.preserveTextSelector !== null && element.matches(siteRule.preserveTextSelector)
+}
+
+function isSiteRuleWalkHiddenWithRule(
   element: HTMLElement,
   computedStyle: CSSStyleDeclaration,
-  config: Config,
+  siteRule: ResolvedSiteRule,
 ): boolean {
-  const { walkHiddenSelector } = getDocumentSiteRule(config)
+  const { walkHiddenSelector } = siteRule
   if (walkHiddenSelector === null) return false
   if (element.matches(walkHiddenSelector)) return true
   if (computedStyle.display === "none") return false
@@ -448,15 +436,89 @@ function isSiteRuleWalkHiddenElement(
   )
 }
 
+function isDontWalkIntoAndDontTranslateAsChildWithRule(
+  element: HTMLElement,
+  config: Config,
+  siteRule: ResolvedSiteRule,
+  insideContentContainer: boolean | undefined,
+  alreadyNotTranslateAsChild: boolean | undefined,
+): { blocked: true } | { blocked: false; computedStyle: CSSStyleDeclaration } {
+  // Cheap structural predicates first; the getComputedStyle check runs last
+  // because it can force a style recalculation, and the full-page walk
+  // evaluates this predicate for every element (#1881).
+  const dontWalkTags = siteRule.dontWalkTags ?? DEFAULT_TAG_SETS.dontWalkTags
+  if (dontWalkTags.has(element.tagName)) return { blocked: true }
+
+  if (element.getAttribute("hidden")?.toLowerCase() === "until-found") return { blocked: true }
+
+  if (element.classList.contains("sr-only") || element.classList.contains("visually-hidden")) {
+    return { blocked: true }
+  }
+
+  if (
+    config.pageTranslation.page.range !== "all" &&
+    (siteRule.mainContentIgnoreTags ?? DEFAULT_TAG_SETS.mainContentIgnoreTags).has(
+      element.tagName,
+    ) &&
+    !(insideContentContainer ?? isInsideContentContainer(element))
+  ) {
+    return { blocked: true }
+  }
+
+  if (
+    (alreadyNotTranslateAsChild === true ||
+      !isDontWalkIntoButTranslateAsChildWithRule(element, siteRule)) &&
+    isSiteRuleExcludedWithRule(element, siteRule)
+  ) {
+    return { blocked: true }
+  }
+
+  const computedStyle = window.getComputedStyle(element)
+  if (usesIconFont(computedStyle.fontFamily)) return { blocked: true }
+  const hidden = computedStyle.display === "none" || computedStyle.visibility === "hidden"
+  if (hidden && !isSiteRuleWalkHiddenWithRule(element, computedStyle, siteRule)) {
+    return { blocked: true }
+  }
+
+  return { blocked: false, computedStyle }
+}
+
+/**
+ * Single-pass walk-blocked check used by traversal.ts: evaluates
+ * `isDontWalkIntoButTranslateAsChild` once, reuses the resolved site rule and
+ * top-down `insideContentContainer` bit, and returns the already-resolved
+ * `CSSStyleDeclaration` so the walker never calls `getComputedStyle` twice on
+ * the same element.
+ */
+export function evaluateWalkElementAccess(
+  element: HTMLElement,
+  config: Config,
+  siteRule: ResolvedSiteRule,
+  insideContentContainer: boolean,
+): { blocked: true } | { blocked: false; computedStyle: CSSStyleDeclaration } {
+  if (isDontWalkIntoButTranslateAsChildWithRule(element, siteRule)) {
+    return { blocked: true }
+  }
+  return isDontWalkIntoAndDontTranslateAsChildWithRule(
+    element,
+    config,
+    siteRule,
+    insideContentContainer,
+    true,
+  )
+}
+
 /**
  * The walk-blocking predicate shared by the traversal (which stops descent at
  * such elements) and the mutation pipeline's walkability cache.
  */
 export function isWalkBlockedElement(element: HTMLElement, config: Config): boolean {
-  return (
-    isDontWalkIntoButTranslateAsChildElement(element, config) ||
-    isDontWalkIntoAndDontTranslateAsChildElement(element, config)
-  )
+  const siteRule = getDocumentSiteRule(config)
+  if (isDontWalkIntoButTranslateAsChildWithRule(element, siteRule)) {
+    return true
+  }
+  return isDontWalkIntoAndDontTranslateAsChildWithRule(element, config, siteRule, undefined, true)
+    .blocked
 }
 
 export function isInlineTransNode(node: TransNode): boolean {

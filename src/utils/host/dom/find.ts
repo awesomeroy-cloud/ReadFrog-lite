@@ -91,38 +91,34 @@ export function deepQueryTopLevelSelector(
   element: HTMLElement | ShadowRoot | Document,
   selectorFn: (element: HTMLElement) => boolean,
 ): HTMLElement[] {
-  if (element instanceof Document) {
-    return deepQueryTopLevelSelector(element.body, selectorFn)
-  }
-
   const result: HTMLElement[] = []
-  if (element instanceof ShadowRoot) {
-    for (const child of element.children) {
-      if (isHTMLElement(child)) {
-        result.push(...deepQueryTopLevelSelector(child, selectorFn))
+
+  const visit = (current: HTMLElement | ShadowRoot | Document): void => {
+    if (current instanceof Document) {
+      if (current.body) visit(current.body)
+      return
+    }
+    if (current instanceof ShadowRoot) {
+      for (const child of current.children) {
+        if (isHTMLElement(child)) visit(child)
+      }
+      return
+    }
+    if (selectorFn(current)) {
+      result.push(current)
+      return
+    }
+    if (current.shadowRoot) {
+      for (const child of current.shadowRoot.children) {
+        if (isHTMLElement(child)) visit(child)
       }
     }
-    return result
-  }
-
-  if (selectorFn(element)) {
-    return [element]
-  }
-
-  if (element.shadowRoot) {
-    for (const child of element.shadowRoot.children) {
-      if (isHTMLElement(child)) {
-        result.push(...deepQueryTopLevelSelector(child, selectorFn))
-      }
+    for (const child of current.children) {
+      if (isHTMLElement(child)) visit(child)
     }
   }
 
-  for (const child of element.children) {
-    if (isHTMLElement(child)) {
-      result.push(...deepQueryTopLevelSelector(child, selectorFn))
-    }
-  }
-
+  visit(element)
   return result
 }
 
@@ -136,38 +132,33 @@ export function deepQueryAllSelector(
   element: HTMLElement | ShadowRoot | Document,
   selectorFn: (element: HTMLElement) => boolean,
 ): HTMLElement[] {
-  if (element instanceof Document) {
-    return element.body ? deepQueryAllSelector(element.body, selectorFn) : []
-  }
-
   const result: HTMLElement[] = []
-  if (element instanceof ShadowRoot) {
-    for (const child of element.children) {
-      if (isHTMLElement(child)) {
-        result.push(...deepQueryAllSelector(child, selectorFn))
+
+  const visit = (current: HTMLElement | ShadowRoot | Document): void => {
+    if (current instanceof Document) {
+      if (current.body) visit(current.body)
+      return
+    }
+    if (current instanceof ShadowRoot) {
+      for (const child of current.children) {
+        if (isHTMLElement(child)) visit(child)
+      }
+      return
+    }
+    if (selectorFn(current)) {
+      result.push(current)
+    }
+    if (current.shadowRoot) {
+      for (const child of current.shadowRoot.children) {
+        if (isHTMLElement(child)) visit(child)
       }
     }
-    return result
-  }
-
-  if (selectorFn(element)) {
-    result.push(element)
-  }
-
-  if (element.shadowRoot) {
-    for (const child of element.shadowRoot.children) {
-      if (isHTMLElement(child)) {
-        result.push(...deepQueryAllSelector(child, selectorFn))
-      }
+    for (const child of current.children) {
+      if (isHTMLElement(child)) visit(child)
     }
   }
 
-  for (const child of element.children) {
-    if (isHTMLElement(child)) {
-      result.push(...deepQueryAllSelector(child, selectorFn))
-    }
-  }
-
+  visit(element)
   return result
 }
 

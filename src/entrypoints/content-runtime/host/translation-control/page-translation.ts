@@ -720,7 +720,7 @@ export class PageTranslationManager implements IPageTranslationManager {
     // included as well as ordinary body content.
     const initialWalk = this.observeTopLevelParagraphs(document.documentElement, config, {
       chunked: true,
-    })
+    }).then(() => undefined)
     this.initialWalkDone = initialWalk
     try {
       await initialWalk
@@ -1034,44 +1034,74 @@ export class PageTranslationManager implements IPageTranslationManager {
   private async observeTopLevelParagraphs(
     container: HTMLElement,
     existingConfig?: Config,
-    options: { chunked?: boolean } = {},
-  ): Promise<void> {
+    options: { chunked?: boolean; observeShadows?: boolean } = {},
+  ): Promise<boolean> {
     const observer = this.intersectionObserver
     // Capture locals: this method awaits, and `this.walkId` may belong to a
     // newer session by the time an await resumes.
     const walkId = this.walkId
-    if (!walkId || !observer) return
+    if (!walkId || !observer) return false
 
     const config = existingConfig ?? (await getLocalConfig())
     if (!config) {
       log.error("Global config is not initialized")
-      return
+      return false
     }
-    if (this.walkId !== walkId) return
+    if (this.walkId !== walkId) return false
 
     // Skip if container has an ancestor that should not be walked into
-    if (hasNoWalkAncestor(container, config)) return
+    if (hasNoWalkAncestor(container, config)) return false
 
+    const discoveredTopLevelParagraphs: HTMLElement[] = []
+    let usedSinglePassCollector = false
     const onBlockedElement = (element: HTMLElement) => {
       this.cacheWalkBlockedElement(element)
+      if (options.observeShadows) {
+        this.observeShadowRootsOnly(element, config)
+      }
     }
+    const onShadowRoot = options.observeShadows
+      ? (shadowRoot: ShadowRoot) => {
+          this.observeMutations(shadowRoot, config)
+        }
+      : undefined
+    const onTopLevelParagraphsReady = () => {
+      usedSinglePassCollector = true
+    }
+
     if (options.chunked) {
       const result = await walkAndLabelElementChunked(container, walkId, config, {
         onBlockedElement,
+        onShadowRoot,
+        topLevelParagraphs: discoveredTopLevelParagraphs,
+        onTopLevelParagraphsReady,
         shouldContinue: () => this.isPageTranslating && this.walkId === walkId,
       })
-      if (result === null || this.walkId !== walkId) return
+      if (result === null || this.walkId !== walkId) return false
     } else {
-      walkAndLabelElement(container, walkId, config, { onBlockedElement })
+      walkAndLabelElement(container, walkId, config, {
+        onBlockedElement,
+        onShadowRoot,
+        topLevelParagraphs: discoveredTopLevelParagraphs,
+        onTopLevelParagraphsReady,
+      })
     }
 
-    // if container itself has paragraph and the id
+    if (usedSinglePassCollector) {
+      for (const el of discoveredTopLevelParagraphs) {
+        this.observeParagraphUnit(el, walkId, config, 0)
+      }
+      return true
+    }
+
+    // Fallback path for tests that mock walkAndLabelElement without invoking
+    // onTopLevelParagraphsReady.
     if (
       container.hasAttribute("data-read-frog-paragraph") &&
       container.getAttribute("data-read-frog-walked") === walkId
     ) {
       this.observeParagraphUnit(container, walkId, config, 0)
-      return
+      return false
     }
 
     const paragraphs = this.collectParagraphElementsDeep(container, walkId)
@@ -1083,6 +1113,7 @@ export class PageTranslationManager implements IPageTranslationManager {
       return !ancestor || !containsAcrossShadow(container, ancestor)
     })
     topLevelParagraphs.forEach((el) => this.observeParagraphUnit(el, walkId, config, 0))
+    return false
   }
 
   /**
@@ -1713,13 +1744,31 @@ export class PageTranslationManager implements IPageTranslationManager {
           })
           continue
         }
-        rec.addedNodes.forEach((node) => {
-          if (isHTMLElement(node)) {
-            this.addWalkBlockedElements(node, config)
-            void this.observeTopLevelParagraphs(node, config)
-            this.observeIsolatedDescendantsMutations(node, config)
+        const addedElements: HTMLElement[] = []
+        for (const node of rec.addedNodes) {
+          if (isHTMLElement(node)) addedElements.push(node)
+        }
+        // Deduplicate nested additions within the same mutation record so a
+        // child whose ancestor is also in addedNodes is not walked twice.
+        const addedSet = new Set(addedElements)
+        for (const node of addedElements) {
+          let coveredByAncestor = false
+          for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+            if (addedSet.has(parent)) {
+              coveredByAncestor = true
+              break
+            }
           }
-        })
+          if (coveredByAncestor) continue
+          void this.observeTopLevelParagraphs(node, config, { observeShadows: true }).then(
+            (fused) => {
+              if (!fused) {
+                this.addWalkBlockedElements(node, config)
+                this.observeIsolatedDescendantsMutations(node, config)
+              }
+            },
+          )
+        }
       } else if (this.isWalkabilityAttributeMutation(rec)) {
         const el = rec.target
         if (!isHTMLElement(el)) continue
@@ -2171,6 +2220,24 @@ export class PageTranslationManager implements IPageTranslationManager {
         record.attributeName === "hidden" ||
         record.attributeName === "aria-hidden")
     )
+  }
+
+  /**
+   * Lightweight shadow-root-only discovery for already-blocked subtrees:
+   * avoids re-running `isWalkBlockedElement` / `getComputedStyle` on every
+   * element when the fused walk already identified this subtree as blocked.
+   */
+  private observeShadowRootsOnly(element: HTMLElement, config: Config): void {
+    const stack: HTMLElement[] = [element]
+    while (stack.length > 0) {
+      const current = stack.pop()!
+      if (current.shadowRoot) {
+        this.observeMutations(current.shadowRoot, config)
+      }
+      for (const child of current.children) {
+        if (isHTMLElement(child)) stack.push(child)
+      }
+    }
   }
 
   /**

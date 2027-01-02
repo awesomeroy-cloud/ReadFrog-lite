@@ -117,3 +117,71 @@ export function flushBatchedOperations(): void {
 export function createFragment(ownerDocument: Document = document): DocumentFragment {
   return ownerDocument.createDocumentFragment()
 }
+
+interface LayoutFixupJob<T = unknown> {
+  measure: () => T
+  apply: (measurement: T) => void
+  resolve: () => void
+  reject: (error: unknown) => void
+}
+
+const pendingLayoutFixups: LayoutFixupJob[] = []
+let layoutFixupScheduled = false
+
+function flushLayoutFixups(): void {
+  layoutFixupScheduled = false
+  if (pendingLayoutFixups.length === 0) return
+
+  const jobs = pendingLayoutFixups.splice(0)
+  const measurements: Array<{ ok: true; value: unknown } | { ok: false; error: unknown }> = []
+
+  // Phase 1 (Read): execute all layout reads back-to-back so the browser
+  // computes at most ONE layout pass for the entire batch of inserted nodes.
+  for (let i = 0; i < jobs.length; i++) {
+    try {
+      measurements.push({ ok: true, value: jobs[i]!.measure() })
+    } catch (error) {
+      measurements.push({ ok: false, error })
+    }
+  }
+
+  // Phase 2 (Write): execute all DOM fixup writes back-to-back with zero
+  // interleaved reads.
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i]!
+    const result = measurements[i]!
+    if (!result.ok) {
+      job.reject(result.error)
+      continue
+    }
+    try {
+      job.apply(result.value)
+      job.resolve()
+    } catch (error) {
+      job.reject(error)
+    }
+  }
+}
+
+/**
+ * Microtask-coalesced FastDOM Read/Write split: all concurrent callers in the
+ * same microtask turn run their `measure()` reads together (sharing 1 browser
+ * layout) before any `apply()` writes mutate the DOM.
+ */
+export function batchDOMLayoutFixup<T>(
+  measure: () => T,
+  apply: (measurement: T) => void,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    pendingLayoutFixups.push({
+      measure,
+      apply: apply as (measurement: unknown) => void,
+      resolve,
+      reject,
+    })
+    if (!layoutFixupScheduled) {
+      layoutFixupScheduled = true
+      queueMicrotask(flushLayoutFixups)
+    }
+  })
+}

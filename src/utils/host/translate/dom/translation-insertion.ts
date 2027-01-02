@@ -8,6 +8,7 @@ import {
   INLINE_CONTENT_CLASS,
   NOTRANSLATE_CLASS,
 } from "../../../constants/dom-labels"
+import { batchDOMLayoutFixup } from "../../dom/batch-dom"
 import { isHTMLElement, isNaturalBlockTransNode, isNaturalInlineTransNode } from "../../dom/filter"
 import { getOwnerDocument } from "../../dom/node"
 import { decorateTranslationNode } from "../ui/decorate-translation"
@@ -94,7 +95,10 @@ function measureContentBottomBeforeWrapper(wrapper: HTMLElement): number | null 
  * an ancestor `<section>`, so a scan of the paragraph's own siblings never sees
  * it. Layout truth is structure-agnostic and costs two rect reads.
  */
-function isDisplacedBelowFloat(translatedNode: HTMLElement): boolean {
+function isDisplacedBelowFloat(
+  translatedNode: HTMLElement,
+  style: CSSStyleDeclaration = window.getComputedStyle(translatedNode),
+): boolean {
   const wrapper = translatedNode.parentElement
   if (!wrapper) return false
 
@@ -104,7 +108,6 @@ function isDisplacedBelowFloat(translatedNode: HTMLElement): boolean {
   const translatedRect = translatedNode.getBoundingClientRect()
   if (translatedRect.height <= 0) return false
 
-  const style = window.getComputedStyle(translatedNode)
   // The box sits on the baseline of the line it opens, and that line is at least
   // as tall as the source text's line height, which the wrapper inherits. When
   // custom CSS makes the translation smaller than its source (16px under an
@@ -226,17 +229,30 @@ export async function insertTranslatedNodeIntoWrapper(
   // at the same y coordinate while the translation's content box has no height.
   // Inline translations still flow through the paragraph's line boxes, so
   // leave their inherited line height alone.
-  if (
-    translatedNode.classList.contains(BLOCK_CONTENT_CLASS) &&
-    Number.parseFloat(window.getComputedStyle(translatedNode).lineHeight) === 0
-  ) {
-    translatedNode.style.lineHeight = "normal"
-  }
-
-  if (
-    translatedNode.classList.contains(BLOCK_CONTENT_CLASS) &&
-    isDisplacedBelowFloat(translatedNode)
-  ) {
-    translatedNode.setAttribute(FLOAT_WRAP_ATTRIBUTE, "true")
+  //
+  // Coalesce layout reads across concurrent block insertions via FastDOM so a
+  // burst of 25-200 translated paragraphs shares ONE layout pass instead of
+  // triggering N consecutive forced synchronous reflows.
+  if (translatedNode.classList.contains(BLOCK_CONTENT_CLASS)) {
+    await batchDOMLayoutFixup(
+      () => {
+        if ((isCurrent && !isCurrent()) || !translatedNode.isConnected) {
+          return { fixLineHeight: false, fixFloatWrap: false }
+        }
+        const style = window.getComputedStyle(translatedNode)
+        const fixLineHeight = Number.parseFloat(style.lineHeight) === 0
+        const fixFloatWrap = isDisplacedBelowFloat(translatedNode, style)
+        return { fixLineHeight, fixFloatWrap }
+      },
+      ({ fixLineHeight, fixFloatWrap }) => {
+        if ((isCurrent && !isCurrent()) || !translatedNode.isConnected) return
+        if (fixLineHeight) {
+          translatedNode.style.lineHeight = "normal"
+        }
+        if (fixFloatWrap) {
+          translatedNode.setAttribute(FLOAT_WRAP_ATTRIBUTE, "true")
+        }
+      },
+    )
   }
 }

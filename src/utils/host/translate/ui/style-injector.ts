@@ -153,7 +153,7 @@ let documentCachedCSS: string | null = null
  * styled by a preset.
  */
 export async function clearCustomCSS(root: StyleRoot): Promise<void> {
-  if (!customCSSMap.has(root) && !root.querySelector(`#${CUSTOM_STYLE_ID}`)) return
+  if (!customCSSMap.has(root) && !root.getElementById(CUSTOM_STYLE_ID)) return
   await ensureCustomCSS(root, "")
 }
 

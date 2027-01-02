@@ -6,12 +6,13 @@ import { getContainingShadowRoot, getOwnerDocument } from "../../dom/node"
 import { clearCustomCSS, ensureCustomCSS, ensurePresetStyles } from "./style-injector"
 
 const customTranslationNodeAttribute = camelCase(CUSTOM_TRANSLATION_NODE_ATTRIBUTE)
+const validStylePresets = new Set<string>(translationNodeStylePresetSchema.options)
 
 export async function decorateTranslationNode(
   translatedNode: HTMLElement,
   styleConfig: TranslationNodeStyleConfig,
 ): Promise<void> {
-  if (translationNodeStylePresetSchema.safeParse(styleConfig.preset).error) return
+  if (!validStylePresets.has(styleConfig.preset)) return
 
   // The node's own document rather than the ambient one: on a real page the two are the same, but
   // the options page previews this inside an iframe, and the styling has to land in the frame that

@@ -54,43 +54,51 @@ export function cancelSpinnerAnimation(spinner: HTMLElement): void {
   spinner.getAnimations?.().forEach((liveAnimation) => liveAnimation.cancel())
 }
 
+const SPINNER_CSS_TEXT =
+  "display:inline-block!important;width:6px!important;height:6px!important;min-width:6px!important;min-height:6px!important;max-width:6px!important;max-height:6px!important;aspect-ratio:1/1!important;margin:0 4px!important;padding:0!important;vertical-align:middle!important;border:1.5px solid transparent!important;border-top:1.5px solid var(--read-frog-muted-foreground)!important;border-radius:50%!important;box-sizing:content-box!important;flex-shrink:0!important;flex-grow:0!important;align-self:center!important;"
+
+const spinnerTemplatesByDoc = new WeakMap<Document, HTMLElement>()
+const reducedMotionMqlByWin = new WeakMap<
+  Window,
+  { fn: typeof window.matchMedia; mql: MediaQueryList }
+>()
+
+function getSpinnerTemplate(ownerDoc: Document): HTMLElement {
+  let template = spinnerTemplatesByDoc.get(ownerDoc)
+  if (!template) {
+    template = ownerDoc.createElement("span")
+    template.className = SPINNER_CLASS
+    template.style.cssText = SPINNER_CSS_TEXT
+    spinnerTemplatesByDoc.set(ownerDoc, template)
+  }
+  return template
+}
+
+function getPrefersReducedMotion(ownerDoc: Document): boolean {
+  const win = ownerDoc.defaultView
+  if (!win?.matchMedia) return false
+  const cached = reducedMotionMqlByWin.get(win)
+  if (cached && cached.fn === win.matchMedia) {
+    return cached.mql.matches
+  }
+  const mql = win.matchMedia("(prefers-reduced-motion: reduce)")
+  reducedMotionMqlByWin.set(win, { fn: win.matchMedia, mql })
+  return mql.matches
+}
+
 /**
  * Create a lightweight spinner element without React/Shadow DOM overhead
  * Uses Web Animations API instead of CSS keyframes to avoid DOM injection
  * This is significantly faster than the React-based spinner for bulk operations
  */
 export function createLightweightSpinner(ownerDoc: Document): HTMLElement {
-  const spinner = ownerDoc.createElement("span")
-  spinner.className = SPINNER_CLASS
-  // Inline styles keep the spinner resilient against host page CSS overrides.
-  // Use a thin muted arc with transparent sides so bulk page translation does
-  // not paint a dense field of high-contrast rings across the screen.
-  spinner.style.cssText = `
-    display: inline-block !important;
-    width: 6px !important;
-    height: 6px !important;
-    min-width: 6px !important;
-    min-height: 6px !important;
-    max-width: 6px !important;
-    max-height: 6px !important;
-    aspect-ratio: 1 / 1 !important;
-    margin: 0 4px !important;
-    padding: 0 !important;
-    vertical-align: middle !important;
-    border: 1.5px solid transparent !important;
-    border-top: 1.5px solid var(--read-frog-muted-foreground) !important;
-    border-radius: 50% !important;
-    box-sizing: content-box !important;
-    flex-shrink: 0 !important;
-    flex-grow: 0 !important;
-    align-self: center !important;
-  `
+  // Clone a pre-styled per-document template node to avoid re-parsing the
+  // 20-declaration inline cssText on every paragraph.
+  const spinner = getSpinnerTemplate(ownerDoc).cloneNode(false) as HTMLElement
 
   // Use Web Animations API instead of CSS keyframes - no DOM manipulation needed
   // Respect user's motion preferences
-  const prefersReducedMotion = ownerDoc.defaultView?.matchMedia
-    ? ownerDoc.defaultView.matchMedia("(prefers-reduced-motion: reduce)").matches
-    : false
+  const prefersReducedMotion = getPrefersReducedMotion(ownerDoc)
   if (
     !prefersReducedMotion &&
     spinner.animate &&
