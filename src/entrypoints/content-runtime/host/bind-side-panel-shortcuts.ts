@@ -1,4 +1,5 @@
 import type { HotkeyChord } from "@tanstack/hotkeys"
+import type { Config } from "@/types/config/config"
 import { HotkeyManager } from "@tanstack/hotkeys"
 import { getLocalConfig } from "@/utils/config/storage"
 import { getSidePanelShortcuts } from "@/utils/constants/side-panel-shortcuts"
@@ -13,8 +14,8 @@ const HOTKEY_OPTIONS = { ignoreInputs: true, preventDefault: true, stopPropagati
  * on Translate. Each asks the background at once, in the key's own task: Chrome opens its panel
  * only while the user's key is being handled. Not bound while simple mode has the panel off.
  */
-export async function bindSidePanelShortcutKeys() {
-  const config = await getLocalConfig()
+export async function bindSidePanelShortcutKeys(initialConfig?: Config | null) {
+  const config = initialConfig === undefined ? await getLocalConfig() : initialConfig
   if (!config || !isSidePanelEnabled(config)) return () => {}
 
   const shortcuts = getSidePanelShortcuts(config.sidePanel)

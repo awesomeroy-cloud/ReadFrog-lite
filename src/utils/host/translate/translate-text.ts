@@ -24,11 +24,218 @@ import {
 import { TranslationCancelledError } from "@/utils/request/cancellation"
 import { Sha256Hex } from "../../hash"
 import { sendMessage } from "../../message"
+import {
+  assertHtmlAttributeMarkerIntegrity,
+  hasHtmlAttributeMarkerProtocol,
+} from "./html-attribute-markers"
 import { getInMemoryTranslation, storeInMemoryTranslation } from "./in-memory-translation-cache"
+import { couldTextBeLanguage } from "./target-language-skip"
 import { prepareTranslationText } from "./text-preparation"
 import { getPageTranslationSessionId } from "./translation-session"
 
 const log = createLogger("host/translate/translate-text")
+
+interface PendingIpcRequest {
+  text: string
+  langConfig: TranslateTextOptions["langConfig"]
+  providerRef: SerializableProviderRef
+  scheduleAt: number
+  hash: string
+  textFormat: TranslationTextFormat
+  preserveLineBreaks: boolean
+  webTitle?: string | null
+  webDescription?: string | null
+  webContent?: string | null
+  webSummary?: string | null
+  sessionId: string
+  forceRetranslation: boolean
+  glossaryTerms: MatchedTerm[]
+  glossaryRevision: number
+  resolve: (value: string) => void
+  reject: (reason: unknown) => void
+}
+
+const pendingIpcRequests: PendingIpcRequest[] = []
+let ipcFlushScheduled = false
+
+function sendSingleIpcRequest(req: PendingIpcRequest): void {
+  void (async () => {
+    try {
+      const translation = await sendMessage("enqueueTranslateRequest", {
+        text: req.text,
+        langConfig: req.langConfig,
+        providerRef: req.providerRef,
+        scheduleAt: req.scheduleAt,
+        hash: req.hash,
+        textFormat: req.textFormat,
+        preserveLineBreaks: req.preserveLineBreaks,
+        webTitle: req.webTitle,
+        webDescription: req.webDescription,
+        webContent: req.webContent,
+        webSummary: req.webSummary,
+        sessionId: req.sessionId,
+        forceRetranslation: req.forceRetranslation,
+        glossaryTerms: req.glossaryTerms,
+        glossaryRevision: req.glossaryRevision,
+      })
+      req.resolve(translation)
+    } catch (error) {
+      req.reject(error)
+    }
+  })()
+}
+
+function getIpcBatchChunkSize(providerRef: SerializableProviderRef): number {
+  const provider = providerRef.config.provider
+  if (provider === "microsoft-translate") return 50
+  if (provider === "deepl") return 40
+  if (provider === "google-translate") return 30
+  // Keep LLM IPC chunks aligned with default batch size to avoid HOL blocking.
+  return 4
+}
+
+async function flushCoalescedIpcRequests(): Promise<void> {
+  ipcFlushScheduled = false
+  const batch = pendingIpcRequests.splice(0)
+  if (batch.length === 0) return
+
+  // Single-item fast path: zero extra IPC overhead and 100% compatible with
+  // standalone callers and unit tests mocking `enqueueTranslateRequest`.
+  if (batch.length === 1) {
+    sendSingleIpcRequest(batch[0]!)
+    return
+  }
+
+  // Step 1: Coalesced background L1 + IDB bulkGet lookup for all non-forced items.
+  const cacheableItems = batch.filter((item) => item.hash && !item.forceRetranslation)
+  let remaining = batch
+  if (cacheableItems.length > 0) {
+    try {
+      const cachedMap = await sendMessage("getCachedTranslationsBatch", {
+        hashes: [...new Set(cacheableItems.map((item) => item.hash))],
+      })
+      if (cachedMap && typeof cachedMap === "object") {
+        const misses: PendingIpcRequest[] = []
+        for (const item of batch) {
+          if (item.hash && !item.forceRetranslation && Object.hasOwn(cachedMap, item.hash)) {
+            const hit = cachedMap[item.hash]!
+            // Respect HTML attribute marker integrity: corrupted cache entries fall through
+            // to the background handler so it can evict and re-translate them.
+            if (item.textFormat === "html" && hasHtmlAttributeMarkerProtocol(item.text)) {
+              try {
+                assertHtmlAttributeMarkerIntegrity(item.text, hit)
+                item.resolve(hit)
+                continue
+              } catch {
+                misses.push(item)
+                continue
+              }
+            }
+            item.resolve(hit)
+          } else {
+            misses.push(item)
+          }
+        }
+        remaining = misses
+      }
+    } catch {
+      // Fall through to normal translation path if batch cache probe is unavailable.
+    }
+  }
+
+  if (remaining.length === 0) return
+  if (remaining.length === 1) {
+    sendSingleIpcRequest(remaining[0]!)
+    return
+  }
+
+  // Step 2: Group remaining misses by shared context so webContent/providerRef/langConfig
+  // are serialized ONCE per chunk instead of once per paragraph.
+  const groups = new Map<string, PendingIpcRequest[]>()
+  for (const item of remaining) {
+    const groupKey = [
+      item.sessionId,
+      item.providerRef.config.id,
+      item.langConfig.sourceCode,
+      item.langConfig.targetCode,
+      item.glossaryRevision,
+      item.webTitle ?? "",
+      item.webDescription ?? "",
+      item.webSummary ?? "",
+      item.webContent ?? "",
+    ].join("\0")
+    const list = groups.get(groupKey)
+    if (list) list.push(item)
+    else groups.set(groupKey, [item])
+  }
+
+  for (const group of groups.values()) {
+    const chunkSize = getIpcBatchChunkSize(group[0]!.providerRef)
+    for (let offset = 0; offset < group.length; offset += chunkSize) {
+      const chunk = group.slice(offset, offset + chunkSize)
+      if (chunk.length === 1) {
+        sendSingleIpcRequest(chunk[0]!)
+        continue
+      }
+      const head = chunk[0]!
+      void sendMessage("enqueueTranslateBatch", {
+        providerRef: head.providerRef,
+        langConfig: head.langConfig,
+        webTitle: head.webTitle,
+        webDescription: head.webDescription,
+        webContent: head.webContent,
+        webSummary: head.webSummary,
+        sessionId: head.sessionId,
+        glossaryRevision: head.glossaryRevision,
+        items: chunk.map((item) => ({
+          text: item.text,
+          scheduleAt: item.scheduleAt,
+          hash: item.hash,
+          textFormat: item.textFormat,
+          preserveLineBreaks: item.preserveLineBreaks,
+          forceRetranslation: item.forceRetranslation,
+          glossaryTerms: item.glossaryTerms,
+        })),
+      }).then(
+        (results) => {
+          if (!Array.isArray(results) || results.length !== chunk.length) {
+            // Test mock or legacy handler fallback
+            chunk.forEach(sendSingleIpcRequest)
+            return
+          }
+          for (let i = 0; i < chunk.length; i++) {
+            const outcome = results[i]!
+            const req = chunk[i]!
+            if (outcome.ok) {
+              req.resolve(outcome.translation)
+            } else if (outcome.cancelled) {
+              req.reject(new TranslationCancelledError(req.sessionId))
+            } else {
+              req.reject(new Error(outcome.error))
+            }
+          }
+        },
+        (error) => {
+          chunk.forEach((req) => req.reject(error))
+        },
+      )
+    }
+  }
+}
+
+function enqueueCoalescedPageTranslateRequest(
+  req: Omit<PendingIpcRequest, "resolve" | "reject">,
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    pendingIpcRequests.push({ ...req, resolve, reject })
+    if (!ipcFlushScheduled) {
+      ipcFlushScheduled = true
+      queueMicrotask(() => {
+        void flushCoalescedIpcRequests()
+      })
+    }
+  })
+}
 
 export const MIN_LENGTH_FOR_SKIP_LANGUAGE_DETECTION = 10
 
@@ -36,6 +243,8 @@ export async function shouldSkipByLanguage(
   text: string,
   skipLanguages: LanguageTag[],
 ): Promise<boolean> {
+  if (skipLanguages.length === 0) return false
+  if (!skipLanguages.some((language) => couldTextBeLanguage(text, language))) return false
   const detectedLang = await detectLanguage(text, {
     minLength: MIN_LENGTH_FOR_SKIP_LANGUAGE_DETECTION,
     enableLLM: false,
@@ -210,23 +419,42 @@ export async function translateTextCore(options: TranslateTextOptions): Promise<
     }
   }
 
-  const result = await sendMessage("enqueueTranslateRequest", {
-    text: preparedText,
-    langConfig,
-    providerRef,
-    scheduleAt: Date.now(),
-    hash,
-    textFormat,
-    preserveLineBreaks,
-    webTitle: normalizedWebPageContext?.webTitle,
-    webDescription: normalizedWebPageContext?.webDescription,
-    webContent: normalizedWebPageContext?.webContent,
-    webSummary: normalizedWebPageContext?.webSummary,
-    sessionId,
-    forceRetranslation,
-    glossaryTerms,
-    glossaryRevision,
-  })
+  const result =
+    sessionId !== undefined
+      ? await enqueueCoalescedPageTranslateRequest({
+          text: preparedText,
+          langConfig,
+          providerRef,
+          scheduleAt: Date.now(),
+          hash,
+          textFormat,
+          preserveLineBreaks,
+          webTitle: normalizedWebPageContext?.webTitle,
+          webDescription: normalizedWebPageContext?.webDescription,
+          webContent: normalizedWebPageContext?.webContent,
+          webSummary: normalizedWebPageContext?.webSummary,
+          sessionId,
+          forceRetranslation,
+          glossaryTerms,
+          glossaryRevision,
+        })
+      : await sendMessage("enqueueTranslateRequest", {
+          text: preparedText,
+          langConfig,
+          providerRef,
+          scheduleAt: Date.now(),
+          hash,
+          textFormat,
+          preserveLineBreaks,
+          webTitle: normalizedWebPageContext?.webTitle,
+          webDescription: normalizedWebPageContext?.webDescription,
+          webContent: normalizedWebPageContext?.webContent,
+          webSummary: normalizedWebPageContext?.webSummary,
+          sessionId,
+          forceRetranslation,
+          glossaryTerms,
+          glossaryRevision,
+        })
   if (sessionId !== undefined) {
     storeInMemoryTranslation(hash, result)
   }

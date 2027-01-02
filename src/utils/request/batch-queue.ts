@@ -75,6 +75,13 @@ export interface BatchOptions<T, R> {
   batchDelay: number
   maxRetries?: number
   enableFallbackToIndividual?: boolean
+  /**
+   * Immediately bisect a multi-item batch on BatchCountMismatchError (or output
+   * length limit) instead of sleeping through repeated full-batch retries.
+   */
+  enableBinarySplitOnMismatch?: boolean
+  /** Optional per-item override for batch size/character limits (e.g. per MT provider). */
+  getMaxBatchLimits?: (data: T) => { maxItemsPerBatch: number; maxCharactersPerBatch: number }
   dispatchGate?: DispatchGate
   getBatchKey: (data: T) => string
   getCharacters: (data: T) => number
@@ -100,6 +107,11 @@ export class BatchQueue<T, R> {
   private batchDelay: number
   private maxRetries: number
   private enableFallbackToIndividual: boolean
+  private enableBinarySplitOnMismatch: boolean
+  private getMaxBatchLimits?: (data: T) => {
+    maxItemsPerBatch: number
+    maxCharactersPerBatch: number
+  }
   private dispatchGate?: DispatchGate
   private getBatchKey: (data: T) => string
   private getCharacters: (data: T) => number
@@ -119,6 +131,8 @@ export class BatchQueue<T, R> {
     this.batchDelay = config.batchDelay
     this.maxRetries = config.maxRetries ?? 3
     this.enableFallbackToIndividual = config.enableFallbackToIndividual ?? true
+    this.enableBinarySplitOnMismatch = config.enableBinarySplitOnMismatch ?? false
+    this.getMaxBatchLimits = config.getMaxBatchLimits
     this.dispatchGate = config.dispatchGate
     this.getBatchKey = config.getBatchKey
     this.getCharacters = config.getCharacters
@@ -181,7 +195,7 @@ export class BatchQueue<T, R> {
     }
 
     this.addTaskToBatch(task, batchKey)
-    this.schedule()
+    this.schedule(false)
 
     return promise
   }
@@ -236,7 +250,7 @@ export class BatchQueue<T, R> {
     return cancelled
   }
 
-  private schedule() {
+  private schedule(fromTimer = false) {
     if (this.nextScheduleTimer) {
       clearTimeout(this.nextScheduleTimer)
       this.nextScheduleTimer = null
@@ -251,6 +265,13 @@ export class BatchQueue<T, R> {
       // Size-full: always flush — the batch's composition is already maximal.
       if (this.shouldFlushBatch(batch)) {
         batchesToFlush.push(batchKey)
+        continue
+      }
+
+      // When batchDelay is 0, defer under-filled batches to a 0ms timer so all
+      // synchronous enqueues in the current tick coalesce into one batch.
+      if (this.batchDelay === 0 && !fromTimer) {
+        nextWakeMs = 0
         continue
       }
 
@@ -282,19 +303,36 @@ export class BatchQueue<T, R> {
       this.nextScheduleTimer = setTimeout(
         () => {
           this.nextScheduleTimer = null
-          this.schedule()
+          this.schedule(true)
         },
         Number.isFinite(nextWakeMs) ? nextWakeMs : this.batchDelay,
       )
     }
   }
 
+  private getBatchLimitsForData(data: T | undefined): {
+    maxItemsPerBatch: number
+    maxCharactersPerBatch: number
+  } {
+    if (data !== undefined && this.getMaxBatchLimits) {
+      return this.getMaxBatchLimits(data)
+    }
+    return {
+      maxItemsPerBatch: this.maxItemsPerBatch,
+      maxCharactersPerBatch: this.maxCharactersPerBatch,
+    }
+  }
+
   private addTaskToBatch(task: BatchTask<T, R>, batchKey: string) {
     const characters = this.getCharacters(task.data)
     const existingBatch = this.pendingBatchMap.get(batchKey)
+    const limits = this.getBatchLimitsForData(task.data)
 
     if (existingBatch) {
-      if (existingBatch.totalCharacters + characters <= this.maxCharactersPerBatch) {
+      if (
+        existingBatch.tasks.length < limits.maxItemsPerBatch &&
+        existingBatch.totalCharacters + characters <= limits.maxCharactersPerBatch
+      ) {
         existingBatch.tasks.push(task)
         existingBatch.totalCharacters += characters
       } else {
@@ -307,9 +345,10 @@ export class BatchQueue<T, R> {
   }
 
   private shouldFlushBatch(batch: PendingBatch<T, R>): boolean {
+    const limits = this.getBatchLimitsForData(batch.tasks[0]?.data)
     return (
-      batch.tasks.length >= this.maxItemsPerBatch ||
-      batch.totalCharacters >= this.maxCharactersPerBatch
+      batch.tasks.length >= limits.maxItemsPerBatch ||
+      batch.totalCharacters >= limits.maxCharactersPerBatch
     )
   }
 
@@ -379,8 +418,23 @@ export class BatchQueue<T, R> {
 
       this.onError?.(err, { batchKey, retryCount, isFallback: false })
 
+      const isCountMismatch = err instanceof BatchCountMismatchError
+      const outputTooLongForBatch = tasks.length > 1 && isOutputLengthLimitError(err)
+
+      // Binary-split fast recovery: bisect immediately instead of sleeping
+      // through full-batch retries on count mismatches or output-length truncation.
+      if (
+        this.enableBinarySplitOnMismatch &&
+        tasks.length > 1 &&
+        (isCountMismatch || outputTooLongForBatch)
+      ) {
+        if (this.rejectIfAllScopesCancelled(tasks, meta)) return
+        await this.executeBinarySplit(tasks, batchKey)
+        return
+      }
+
       // Only retry on count mismatch errors (LLM returned wrong number of results)
-      if (retryCount < this.maxRetries && err instanceof BatchCountMismatchError) {
+      if (retryCount < this.maxRetries && isCountMismatch) {
         const delay = this.calculateBackoffDelay(retryCount)
         await this.sleep(delay)
         // During the backoff this batch lived in NO cancellable structure
@@ -395,11 +449,10 @@ export class BatchQueue<T, R> {
       // A batch the model ran out of output room on would be cut short again if
       // sent whole, so it skips the retries and goes one member per request. A
       // lone member has nothing to split into and fails as it is.
-      const outputTooLongForBatch = tasks.length > 1 && isOutputLengthLimitError(err)
       if (
         this.enableFallbackToIndividual &&
         this.executeIndividual &&
-        (err instanceof BatchCountMismatchError || outputTooLongForBatch)
+        (isCountMismatch || outputTooLongForBatch)
       ) {
         // Same gate before the per-item fallback: the failed attempt's provider
         // call may have straddled the cancel.
@@ -410,6 +463,38 @@ export class BatchQueue<T, R> {
 
       tasks.forEach((task) => task.reject(err))
     }
+  }
+
+  private buildScopesMeta(tasks: BatchTask<T, R>[]): BatchExecutionMeta {
+    let scopes: string[] | undefined = []
+    for (const task of tasks) {
+      if (task.cancelScopes === null) {
+        scopes = undefined
+        break
+      }
+      scopes.push(...task.cancelScopes)
+    }
+    return { scopes: scopes ? [...new Set(scopes)] : undefined }
+  }
+
+  private async executeBinarySplit(tasks: BatchTask<T, R>[], batchKey: string): Promise<void> {
+    if (tasks.length <= 2 && this.enableFallbackToIndividual && this.executeIndividual) {
+      await this.executeFallbackIndividual(tasks, batchKey)
+      return
+    }
+    const mid = Math.ceil(tasks.length / 2)
+    const halves = [tasks.slice(0, mid), tasks.slice(mid)]
+    await Promise.allSettled(
+      halves.map(async (half) => {
+        const halfMeta = this.buildScopesMeta(half)
+        if (this.rejectIfAllScopesCancelled(half, halfMeta)) return
+        if (half.length === 1 && this.enableFallbackToIndividual && this.executeIndividual) {
+          await this.executeFallbackIndividual(half, batchKey)
+          return
+        }
+        await this.executeBatchWithRetry(half, batchKey, halfMeta, 0)
+      }),
+    )
   }
 
   /**

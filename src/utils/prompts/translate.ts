@@ -292,6 +292,35 @@ export function hasToken(
   return template.systemPrompt.includes(tokenCell) || template.prompt.includes(tokenCell)
 }
 
+export interface RequiredPageContextTokens {
+  needsTitle: boolean
+  needsDescription: boolean
+  needsContent: boolean
+  needsSummary: boolean
+}
+
+export function getRequiredPageContextTokens(
+  translateConfig: Pick<Config["pageTranslation"], "customPromptsConfig">,
+): RequiredPageContextTokens {
+  const { patterns, promptId } = translateConfig.customPromptsConfig
+  const resolvedPromptId = promptId || DEFAULT_TRANSLATE_PROMPT_ID
+  const builtInPrompt = Object.hasOwn(BUILT_IN_PAGE_TRANSLATE_PROMPTS, resolvedPromptId)
+    ? BUILT_IN_PAGE_TRANSLATE_PROMPTS[
+        resolvedPromptId as keyof typeof BUILT_IN_PAGE_TRANSLATE_PROMPTS
+      ]
+    : undefined
+  const customPrompt = patterns.find((pattern) => pattern.id === resolvedPromptId)
+  const selectedPrompt =
+    builtInPrompt ?? customPrompt ?? BUILT_IN_PAGE_TRANSLATE_PROMPTS[DEFAULT_TRANSLATE_PROMPT_ID]
+
+  return {
+    needsTitle: hasToken(selectedPrompt, getTokenCellText(WEB_TITLE)),
+    needsDescription: hasToken(selectedPrompt, getTokenCellText(WEB_DESCRIPTION)),
+    needsContent: hasToken(selectedPrompt, getTokenCellText(WEB_CONTENT)),
+    needsSummary: hasToken(selectedPrompt, getTokenCellText(WEB_SUMMARY)),
+  }
+}
+
 export async function getTranslatePrompt(
   targetLang: string,
   input: string,

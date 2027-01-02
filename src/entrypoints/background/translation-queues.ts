@@ -11,6 +11,11 @@ import { storage } from "#imports"
 import { CONFIG_STORAGE_KEY, DEFAULT_CONFIG } from "@/utils/constants/config"
 import { BATCH_TIMEOUT_PER_CHAR_MS, MAX_BATCH_EXTRA_TIMEOUT_MS } from "@/utils/constants/translate"
 import { Sha256Hex } from "@/utils/hash"
+import {
+  executeMachineBatchTranslate,
+  getMachineBatchLimits,
+  isNativeBatchMachineProvider,
+} from "@/utils/host/translate/api/machine-batch"
 import { executeTranslate } from "@/utils/host/translate/execute-translate"
 import { createLogger } from "@/utils/logging/logger"
 import { getSubtitlesTranslatePrompt, SUBTITLE_BATCH_FORMAT } from "@/utils/prompts/subtitles"
@@ -85,6 +90,23 @@ export function getBatchExtraTimeoutMs(totalCharacters: number): number {
 export function shouldUseBatchQueue(provider: QueuedTranslationProvider): boolean {
   const local = getLocalProviderConfig(provider)
   return local ? isLLMProviderConfig(local) : true
+}
+
+export function shouldUseMachineBatchQueue(provider: QueuedTranslationProvider): boolean {
+  const local = getLocalProviderConfig(provider)
+  return local ? isNativeBatchMachineProvider(local) : false
+}
+
+export interface MachineTranslateBatchData {
+  text: string
+  langConfig: Config["language"]
+  provider: ProviderConfig
+  hash: string
+  scheduleAt: number
+  textFormat?: import("@/types/config/translate").TranslationTextFormat
+  preserveLineBreaks?: boolean
+  glossaryTerms?: readonly MatchedTerm[]
+  scope?: string
 }
 
 /**
@@ -276,19 +298,16 @@ async function createTranslationQueues<TContext>(config: TranslationQueueSetupCo
   const batchQueue = new BatchQueue<TranslateBatchData<TContext>, string>({
     maxCharactersPerBatch,
     maxItemsPerBatch,
-    batchDelay: 100,
+    batchDelay: 50,
     maxRetries: 3,
     enableFallbackToIndividual: true,
+    enableBinarySplitOnMismatch: true,
     // Narrow port, not the whole queue: while the rate limiter has no free
     // slot, pending batches keep filling to maxItems/maxChars instead of
     // flushing tiny every batchDelay (they'd only freeze in the queue).
     dispatchGate: { nextDispatchEtaMs: () => requestQueue.nextDispatchEtaMs() },
     getBatchKey: (data) => {
-      return Sha256Hex(
-        `${data.langConfig.sourceCode}-${data.langConfig.targetCode}-${getQueuedProviderBatchKey(data.provider)}`,
-        data.context ? JSON.stringify(data.context) : "",
-        `glossaryRevision:${data.glossaryRevision ?? 0}`,
-      )
+      return `${data.langConfig.sourceCode}\0${data.langConfig.targetCode}\0${getQueuedProviderBatchKey(data.provider)}\0${data.context ? JSON.stringify(data.context) : ""}\0${data.glossaryRevision ?? 0}`
     },
     getCharacters: (data) => data.text.length,
     getDedupKey: (data) => data.hash,
@@ -329,7 +348,85 @@ async function createTranslationQueues<TContext>(config: TranslationQueueSetupCo
     },
   })
 
-  return { requestQueue, batchQueue }
+  const machineBatchQueue = new BatchQueue<MachineTranslateBatchData, string>({
+    maxCharactersPerBatch: 4_500,
+    maxItemsPerBatch: 30,
+    batchDelay: 0,
+    maxRetries: 0,
+    enableFallbackToIndividual: true,
+    enableBinarySplitOnMismatch: true,
+    getMaxBatchLimits: (data) => getMachineBatchLimits(data.provider),
+    dispatchGate: { nextDispatchEtaMs: () => requestQueue.nextDispatchEtaMs() },
+    getBatchKey: (data) =>
+      `${data.langConfig.sourceCode}\0${data.langConfig.targetCode}\0${data.provider.id}\0${data.textFormat ?? "plain"}\0${data.preserveLineBreaks ? "1" : "0"}`,
+    getCharacters: (data) => data.text.length,
+    getDedupKey: (data) => data.hash,
+    getScope: (data) => data.scope,
+    isScopeCancelled,
+    executeBatch: async (dataList, meta) => {
+      const first = dataList[0]!
+      const hash = dataList.length === 1 ? first.hash : Sha256Hex(...dataList.map((d) => d.hash))
+      const earliestScheduleAt = Math.min(...dataList.map((d) => d.scheduleAt))
+
+      if (dataList.length === 1) {
+        const singleThunk = async (signal?: AbortSignal): Promise<string[]> => {
+          const single = await executeTranslate(
+            first.text,
+            first.langConfig,
+            first.provider,
+            promptResolver,
+            {
+              textFormat: first.textFormat,
+              preserveLineBreaks: first.preserveLineBreaks,
+              signal,
+              glossaryTerms: first.glossaryTerms,
+            },
+          )
+          return [single]
+        }
+        return requestQueue.enqueue(singleThunk, earliestScheduleAt, hash, meta.scopes)
+      }
+
+      const batchThunk = async (signal?: AbortSignal): Promise<string[]> => {
+        return executeMachineBatchTranslate(
+          dataList.map((d) => d.text),
+          first.langConfig,
+          first.provider,
+          {
+            textFormat: first.textFormat,
+            preserveLineBreaks: first.preserveLineBreaks,
+            signal,
+          },
+        )
+      }
+
+      return requestQueue.enqueue(batchThunk, earliestScheduleAt, hash, meta.scopes)
+    },
+    executeIndividual: async (data) => {
+      const thunk = (signal?: AbortSignal) =>
+        executeTranslate(data.text, data.langConfig, data.provider, promptResolver, {
+          textFormat: data.textFormat,
+          preserveLineBreaks: data.preserveLineBreaks,
+          signal,
+          glossaryTerms: data.glossaryTerms,
+        })
+      return requestQueue.enqueue(
+        thunk,
+        data.scheduleAt,
+        data.hash,
+        data.scope ? [data.scope] : undefined,
+      )
+    },
+    onError: (error, context) => {
+      if (isTranslationCancelledError(error)) return
+      queueLog.error(
+        context.isFallback ? "Individual machine request failed" : "Machine batch request failed",
+        { error, batchKey: context.batchKey.slice(0, 24), retry: context.retryCount },
+      )
+    },
+  })
+
+  return { requestQueue, batchQueue, machineBatchQueue }
 }
 
 /**

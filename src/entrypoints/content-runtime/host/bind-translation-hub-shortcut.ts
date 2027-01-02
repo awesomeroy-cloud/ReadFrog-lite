@@ -1,4 +1,5 @@
 import type { HotkeyChord } from "@tanstack/hotkeys"
+import type { Config } from "@/types/config/config"
 import { HotkeyManager } from "@tanstack/hotkeys"
 import { browser } from "#imports"
 import { getLocalConfig } from "@/utils/config/storage"
@@ -13,8 +14,8 @@ import { isShortcutEmpty, isValidShortcut } from "@/utils/shortcut"
  * Not bound while simple mode has the Translation Hub switched off, and does
  * nothing once it is.
  */
-export async function bindTranslationHubShortcutKey() {
-  const config = await getLocalConfig()
+export async function bindTranslationHubShortcutKey(initialConfig?: Config | null) {
+  const config = initialConfig === undefined ? await getLocalConfig() : initialConfig
   if (
     !config ||
     !isFeatureOn(config, "translationHub") ||

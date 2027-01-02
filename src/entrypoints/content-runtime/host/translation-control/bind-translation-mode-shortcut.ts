@@ -1,4 +1,5 @@
 import type { HotkeyChord } from "@tanstack/hotkeys"
+import type { Config } from "@/types/config/config"
 import type { TranslationMode } from "@/types/config/translate"
 import { HotkeyManager } from "@tanstack/hotkeys"
 import { toastManager } from "@/components/ui/base-ui/toast"
@@ -17,8 +18,8 @@ const NEXT_MODE: Record<TranslationMode, TranslationMode> = {
  * Switches page translation between its two modes. Like the page translation shortcut, it is
  * not bound while simple mode has page translation switched off, and does nothing once it is.
  */
-export async function bindTranslationModeShortcutKey() {
-  const config = await getLocalConfig()
+export async function bindTranslationModeShortcutKey(initialConfig?: Config | null) {
+  const config = initialConfig === undefined ? await getLocalConfig() : initialConfig
   if (
     !config ||
     !isFeatureOn(config, "pageTranslation") ||

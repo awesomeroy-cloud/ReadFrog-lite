@@ -1,16 +1,37 @@
 import type { LanguageTag } from "@read-frog/definitions"
 import type { Config } from "@/types/config/config"
 import { getDetectedCodeFromStorage, getFinalSourceCode } from "@/utils/config/languages"
+import { getCurrentPageLanguage } from "@/utils/content/detected-page-language"
 import { getDocumentSiteRule } from "@/utils/site-rules/effective"
 
 const PURE_HANDLE_RE = /^@\S+$/u
 
-function countWords(text: string, sourceCode: LanguageTag): number {
-  const segmenter = new Intl.Segmenter(sourceCode, { granularity: "word" })
-  return [...segmenter.segment(text)].filter((s) => s.isWordLike).length
+const wordSegmenterCache = new Map<LanguageTag, Intl.Segmenter>()
+
+function getWordSegmenter(sourceCode: LanguageTag): Intl.Segmenter {
+  let segmenter = wordSegmenterCache.get(sourceCode)
+  if (!segmenter) {
+    segmenter = new Intl.Segmenter(sourceCode, { granularity: "word" })
+    wordSegmenterCache.set(sourceCode, segmenter)
+  }
+  return segmenter
+}
+
+function hasFewerWordsThan(text: string, sourceCode: LanguageTag, minWords: number): boolean {
+  const segmenter = getWordSegmenter(sourceCode)
+  let count = 0
+  for (const segment of segmenter.segment(text)) {
+    if (segment.isWordLike && ++count >= minWords) {
+      return false
+    }
+  }
+  return true
 }
 
 async function getSourceCode(configSourceCode: LanguageTag | "auto"): Promise<LanguageTag> {
+  if (configSourceCode !== "auto") return configSourceCode
+  const localDetected = typeof window !== "undefined" ? getCurrentPageLanguage() : null
+  if (localDetected) return localDetected
   const detectedCode = await getDetectedCodeFromStorage()
   return getFinalSourceCode(configSourceCode, detectedCode)
 }
@@ -28,7 +49,7 @@ export async function shouldFilterSmallParagraph(text: string, config: Config): 
 
   if (minWordsPerNode > 0) {
     const finalSourceCode = await getSourceCode(sourceCode)
-    if (countWords(text, finalSourceCode) < minWordsPerNode) return true
+    if (hasFewerWordsThan(text, finalSourceCode, minWordsPerNode)) return true
   }
 
   return false

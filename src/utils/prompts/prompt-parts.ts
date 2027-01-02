@@ -20,6 +20,24 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+const TOKEN_PATTERN_CACHE_MAX_SIZE = 64
+const tokenPatternCache = new Map<string, RegExp>()
+
+function getTokenPattern(tokens: Iterable<string>): RegExp {
+  const sorted = [...tokens].toSorted((a, b) => b.length - a.length)
+  const cacheKey = sorted.join("\0")
+  let pattern = tokenPatternCache.get(cacheKey)
+  if (!pattern) {
+    if (tokenPatternCache.size >= TOKEN_PATTERN_CACHE_MAX_SIZE) {
+      tokenPatternCache.clear()
+    }
+    pattern = new RegExp(sorted.map(escapeRegExp).join("|"), "g")
+    tokenPatternCache.set(cacheKey, pattern)
+  }
+  pattern.lastIndex = 0
+  return pattern
+}
+
 /**
  * `template` with its tokens replaced in one pass, and how many of the
  * characters put in are context and content.
@@ -46,13 +64,7 @@ export function replacePromptTokens(
   if (byToken.size === 0) return { text: template, contextChars: 0, contentChars: 0 }
 
   // Longest first, so a token that begins another cannot match inside it.
-  const pattern = new RegExp(
-    [...byToken.keys()]
-      .toSorted((a, b) => b.length - a.length)
-      .map(escapeRegExp)
-      .join("|"),
-    "g",
-  )
+  const pattern = getTokenPattern(byToken.keys())
   let contextChars = 0
   let contentChars = 0
   const text = template.replace(pattern, (token) => {

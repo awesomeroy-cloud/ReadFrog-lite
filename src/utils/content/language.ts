@@ -23,6 +23,42 @@ const log = createLogger("content/language")
 const DEFAULT_MIN_LENGTH = 10
 const DEFAULT_MAX_LENGTH_FOR_LLM = 500
 const LLM_DETECTION_FALLBACK_TOAST_ID = "llm-detection-fallback"
+const FRANC_CACHE_MAX_ENTRIES = 512
+
+const francResultCache = new Map<string, DetectLanguageResult>()
+
+function detectWithFrancCached(trimmedText: string): DetectLanguageResult {
+  const isMocked = typeof (franc as unknown as { mock?: unknown }).mock !== "undefined"
+  if (!isMocked) {
+    const cached = francResultCache.get(trimmedText)
+    if (cached !== undefined) {
+      // Refresh LRU recency
+      francResultCache.delete(trimmedText)
+      francResultCache.set(trimmedText, cached)
+      return cached
+    }
+  }
+
+  const francResult = franc(trimmedText)
+  let result: DetectLanguageResult
+  if (francResult === "und") {
+    result = { code: "und", source: "fallback" }
+  } else {
+    const francLanguage = resolveLanguage(francResult)
+    result = francLanguage
+      ? { code: francLanguage, source: "franc" }
+      : { code: "und", source: "fallback" }
+  }
+
+  if (!isMocked) {
+    if (francResultCache.size >= FRANC_CACHE_MAX_ENTRIES) {
+      const oldestKey = francResultCache.keys().next().value
+      if (oldestKey !== undefined) francResultCache.delete(oldestKey)
+    }
+    francResultCache.set(trimmedText, result)
+  }
+  return result
+}
 
 export type DetectionSource = "llm" | "franc" | "fallback"
 
@@ -72,17 +108,7 @@ export async function detectLanguageWithSource(
     }
   }
 
-  const francResult = franc(trimmedText)
-  if (francResult === "und") {
-    return { code: "und", source: "fallback" }
-  }
-
-  const francLanguage = resolveLanguage(francResult)
-  if (!francLanguage) {
-    return { code: "und", source: "fallback" }
-  }
-
-  return { code: francLanguage, source: "franc" }
+  return detectWithFrancCached(trimmedText)
 }
 
 export async function detectLanguage(

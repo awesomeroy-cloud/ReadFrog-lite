@@ -2,7 +2,7 @@ import type { ConfigParseResult, ConfigRepair } from "./repair"
 import type { Config } from "@/types/config/config"
 import type { ConfigMeta, ConfigValueAndMeta } from "@/types/config/meta"
 import { dequal } from "dequal"
-import { storage } from "#imports"
+import { browser, storage } from "#imports"
 import { configSchema } from "@/types/config/config"
 import { addBackup, isInBackups } from "@/utils/backup/storage"
 import { EXTENSION_VERSION } from "@/utils/constants/app"
@@ -39,6 +39,34 @@ function deepFreeze<T>(value: T): T {
 }
 
 let lastParsed: { raw: unknown; result: ConfigParseResult } | undefined
+let cachedStoredConfig: StoredConfig | null | undefined
+
+const CONFIG_META_KEY = `${CONFIG_STORAGE_KEY}$`
+
+const onConfigStorageChanged = (changes: Record<string, unknown>, areaName: string) => {
+  if (areaName !== "local") return
+  if (CONFIG_STORAGE_KEY in changes || CONFIG_META_KEY in changes) {
+    cachedStoredConfig = undefined
+  }
+}
+
+function ensureConfigStorageWatcher(): boolean {
+  const onChanged = browser?.storage?.onChanged
+  if (
+    !onChanged ||
+    typeof onChanged.addListener !== "function" ||
+    typeof onChanged.hasListener !== "function"
+  ) {
+    return false
+  }
+  if (!onChanged.hasListener(onConfigStorageChanged)) {
+    // Either first read or a test harness (e.g. fakeBrowser.reset()) cleared listeners:
+    // drop any stale snapshot before re-subscribing.
+    cachedStoredConfig = undefined
+    onChanged.addListener(onConfigStorageChanged)
+  }
+  return true
+}
 
 /**
  * `parseConfig`, giving the same object for as long as the stored value stays
@@ -59,9 +87,15 @@ function parseStoredConfig(raw: unknown): ConfigParseResult {
  * stored. Null when nothing is stored.
  */
 export async function readStoredConfig(): Promise<StoredConfig | null> {
+  const canCache = ensureConfigStorageWatcher()
+  if (canCache && cachedStoredConfig !== undefined) {
+    return cachedStoredConfig
+  }
+
   const { value: raw, meta: storedMeta } = await getItemWithMeta(`local:${CONFIG_STORAGE_KEY}`)
   const meta = storedMeta as Partial<ConfigMeta>
   if (raw === null || raw === undefined) {
+    if (canCache) cachedStoredConfig = null
     return null
   }
   const { config, repairs } = parseStoredConfig(raw)
@@ -70,7 +104,7 @@ export async function readStoredConfig(): Promise<StoredConfig | null> {
     // makes the repair stick (and is logged then).
     log.debug("Stored config read with repairs", { repairs: describeConfigRepairs(repairs) })
   }
-  return {
+  const result: StoredConfig = {
     config,
     repairs,
     raw,
@@ -79,6 +113,8 @@ export async function readStoredConfig(): Promise<StoredConfig | null> {
     syncedPartsModifiedAt: meta.syncedPartsModifiedAt,
     syncedPartsFromDrive: meta.syncedPartsFromDrive === true,
   }
+  if (canCache) cachedStoredConfig = result
+  return result
 }
 
 /**
@@ -182,6 +218,7 @@ export async function setLocalConfig(
   }
   const writtenAt = Date.now()
   const meta = { lastModifiedAt: writtenAt }
+  cachedStoredConfig = undefined
   if (options.ownWrite) {
     await storage.setItem<Config>(`local:${CONFIG_STORAGE_KEY}`, parsedConfig.data)
     await storage.setMeta<Partial<ConfigMeta>>(`local:${CONFIG_STORAGE_KEY}`, meta)
@@ -221,6 +258,7 @@ export async function setLocalConfigAndMeta(config: Config, meta: Partial<Config
     throw new Error("Config is invalid")
   }
   await backUpStoredConfigIfRepaired("setLocalConfigAndMeta")
+  cachedStoredConfig = undefined
   await setItemWithMeta(`local:${CONFIG_STORAGE_KEY}`, parsedConfig.data, {
     ...meta,
     lastModifiedAt,

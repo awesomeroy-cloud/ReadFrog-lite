@@ -3,6 +3,7 @@ import { browser } from "#imports"
 import { pruneChatImages } from "@/utils/chat/image-store"
 import { db } from "@/utils/db/dexie/db"
 import { createLogger } from "@/utils/logging/logger"
+import { clearTranslationCacheMemory } from "./translation-cache-store"
 
 const log = createLogger("background/db-cleanup")
 
@@ -96,6 +97,7 @@ async function cleanupChatImages() {
 
 export async function cleanupAllTranslationCache() {
   try {
+    clearTranslationCacheMemory()
     await db.translationCache.clear()
     log.info("Deleted all translation cache entries")
   } catch (error) {

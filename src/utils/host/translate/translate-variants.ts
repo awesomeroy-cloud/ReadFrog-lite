@@ -5,6 +5,15 @@ import type { Config, InputTranslationLang } from "@/types/config/config"
 import type { TranslationTextFormat } from "@/types/config/translate"
 import type { ResolvedProviderRef } from "@/utils/providers/provider-registry"
 import { getDetectedCodeFromStorage, getFinalSourceCode } from "@/utils/config/languages"
+import {
+  BUILT_IN_PAGE_TRANSLATE_PROMPTS,
+  DEFAULT_TRANSLATE_PROMPT_ID,
+  getTokenCellText,
+  WEB_CONTENT,
+  WEB_DESCRIPTION,
+} from "@/utils/constants/prompt"
+import { getSourceDocumentTitle } from "@/utils/content/document-title"
+import { getDocumentDescription } from "@/utils/content/metadata"
 import { createLogger } from "@/utils/logging/logger"
 import {
   canResolvedProviderRefGenerateText,
@@ -37,15 +46,56 @@ async function getConfigOrThrow(): Promise<Config> {
   return config
 }
 
+function getActivePagePromptContextNeeds(
+  translateConfig: Pick<Config["pageTranslation"], "customPromptsConfig">,
+): { needsContent: boolean; needsDescription: boolean } {
+  const { patterns, promptId } = translateConfig.customPromptsConfig
+  const resolvedPromptId = promptId || DEFAULT_TRANSLATE_PROMPT_ID
+  const builtInPrompt = Object.hasOwn(BUILT_IN_PAGE_TRANSLATE_PROMPTS, resolvedPromptId)
+    ? BUILT_IN_PAGE_TRANSLATE_PROMPTS[
+        resolvedPromptId as keyof typeof BUILT_IN_PAGE_TRANSLATE_PROMPTS
+      ]
+    : undefined
+  const customPrompt = patterns.find((pattern) => pattern.id === resolvedPromptId)
+  const selected =
+    builtInPrompt ?? customPrompt ?? BUILT_IN_PAGE_TRANSLATE_PROMPTS[DEFAULT_TRANSLATE_PROMPT_ID]
+
+  const contentToken = getTokenCellText(WEB_CONTENT)
+  const descriptionToken = getTokenCellText(WEB_DESCRIPTION)
+  return {
+    needsContent:
+      selected.systemPrompt.includes(contentToken) || selected.prompt.includes(contentToken),
+    needsDescription:
+      selected.systemPrompt.includes(descriptionToken) ||
+      selected.prompt.includes(descriptionToken),
+  }
+}
+
 async function getWebPagePromptContext(
   providerConfig: ResolvedProviderRef<TranslateProviderConfig>,
-  enableAIContentAware: boolean,
+  config: Config,
   includeSummary: boolean,
 ): Promise<
-  { webTitle: string; webDescription?: string; webContent: string; webSummary?: string } | undefined
+  | { webTitle: string; webDescription?: string; webContent?: string; webSummary?: string }
+  | undefined
 > {
   if (!canResolvedProviderRefGenerateText(providerConfig)) {
     return undefined
+  }
+
+  const enableAIContentAware = config.pageTranslation.enableAIContentAware
+  const { needsContent, needsDescription } = getActivePagePromptContextNeeds(config.pageTranslation)
+
+  // Fast path: when Smart Context is off and the active prompt does not use
+  // {{webContent}}, skip loading/running Defuddle on the full page DOM.
+  if (!enableAIContentAware && !needsContent) {
+    if (typeof document === "undefined") return undefined
+    return {
+      webTitle: getSourceDocumentTitle(),
+      webDescription: needsDescription ? getDocumentDescription(document) : undefined,
+      webContent: undefined,
+      webSummary: undefined,
+    }
   }
 
   const webPageContext = await getOrCreateWebPageContext()
@@ -99,7 +149,8 @@ async function translateTextUsingPageConfig(
   const providerConfig = resolvePageTranslationProvider(config)
 
   // Backstop only: the page modes hoist this check before DOM insertion, but
-  // other callers (e.g. the page title) still rely on it here.
+  // other callers (e.g. the page title) still rely on it here. Cached via the
+  // Unicode script fast-path & franc LRU so the repeat check is O(1).
   if (await shouldSkipAsTargetLanguage(preparedText, config)) {
     log.debug("Skipped: already in the target language", { text: preparedText })
     diagnosis?.untranslated("targetLanguage")
@@ -156,11 +207,7 @@ export async function translateTextForPage(
   const sessionId = getPageTranslationSessionId() ?? undefined
   const config = await getConfigOrThrow()
   const providerConfig = resolvePageTranslationProvider(config)
-  const webPageContext = await getWebPagePromptContext(
-    providerConfig,
-    config.pageTranslation.enableAIContentAware,
-    true,
-  )
+  const webPageContext = await getWebPagePromptContext(providerConfig, config, true)
 
   return translateTextUsingPageConfig(config, text, {
     webPageContext,
@@ -181,7 +228,7 @@ export async function translateTextForPageTitle(text: string): Promise<string> {
   const config = await getConfigOrThrow()
   const providerConfig = resolvePageTranslationProvider(config)
   const webPageContext = config.pageTranslation.enableAIContentAware
-    ? await getWebPagePromptContext(providerConfig, true, false)
+    ? await getWebPagePromptContext(providerConfig, config, false)
     : undefined
 
   return translateTextUsingPageConfig(config, text, {
@@ -240,11 +287,7 @@ export async function translateTextForInput(
     return ""
   }
 
-  const webPageContext = await getWebPagePromptContext(
-    resolved,
-    config.pageTranslation.enableAIContentAware,
-    true,
-  )
+  const webPageContext = await getWebPagePromptContext(resolved, config, true)
 
   return translateTextCore({
     text,

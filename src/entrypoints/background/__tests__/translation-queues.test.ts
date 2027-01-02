@@ -212,8 +212,10 @@ describe("translation queue helpers", () => {
 
     expect(onMessageMock.mock.calls.map(([name]) => name)).toEqual([
       "getCachedTranslation",
+      "getCachedTranslationsBatch",
       "cacheTranslation",
       "enqueueTranslateRequest",
+      "enqueueTranslateBatch",
       "getOrGenerateWebPageSummary",
       "cancelPageTranslationRequests",
       "enqueueSubtitlesTranslateRequest",

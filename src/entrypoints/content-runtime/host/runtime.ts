@@ -75,15 +75,25 @@ export async function bootstrapHostContent(
         })
       : () => {}
 
-  const cleanupTranslationShortcut = await bindTranslationShortcutKey(manager)
-
-  const cleanupTranslationModeShortcut = await bindTranslationModeShortcutKey()
-
-  const cleanupTranslationHubShortcut = await bindTranslationHubShortcutKey()
-
-  const cleanupSidePanelShortcuts = await bindSidePanelShortcutKeys()
-
-  const cleanupSidePanelSelection = await bindSidePanelSelectionForwarding()
+  const [
+    cleanupTranslationShortcut,
+    cleanupTranslationModeShortcut,
+    cleanupTranslationHubShortcut,
+    cleanupSidePanelShortcuts,
+    cleanupSidePanelSelection,
+    translationEnabled,
+  ] = await Promise.all([
+    bindTranslationShortcutKey(manager, initialConfig),
+    bindTranslationModeShortcutKey(initialConfig),
+    bindTranslationHubShortcutKey(initialConfig),
+    bindSidePanelShortcutKeys(initialConfig),
+    bindSidePanelSelectionForwarding(),
+    sendMessage("getEnablePageTranslationFromContentScript", undefined).catch((error) => {
+      // Extension context may be invalidated during update, proceed without auto-start
+      log.error("Failed to check translation state", { error })
+      return false
+    }),
+  ])
 
   const detectAndReportPageLanguage = async (url: string) => {
     const generation = ++detectionGeneration
@@ -96,13 +106,6 @@ export async function bootstrapHostContent(
   }
 
   // For late-loading iframes: check if translation is already enabled for this tab
-  let translationEnabled = false
-  try {
-    translationEnabled = await sendMessage("getEnablePageTranslationFromContentScript", undefined)
-  } catch (error) {
-    // Extension context may be invalidated during update, proceed without auto-start
-    log.error("Failed to check translation state", { error })
-  }
   if (translationEnabled) {
     void manager.start()
   }

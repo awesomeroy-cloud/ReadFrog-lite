@@ -48,9 +48,14 @@ let cachedWebPageContext: CachedWebPageContext | null = null
  */
 let pendingWebPageContext: { url: string; promise: Promise<CachedWebPageContext> } | null = null
 
-function createDefuddleSnapshotDocument(html: string) {
+function createDefuddleSnapshotDocument(html: string | null) {
   const clonedDoc = document.implementation.createHTMLDocument(document.title)
-  clonedDoc.documentElement.innerHTML = html
+  if (html !== null) {
+    clonedDoc.documentElement.innerHTML = html
+  } else {
+    const imported = clonedDoc.importNode(document.documentElement, true)
+    clonedDoc.replaceChild(imported, clonedDoc.documentElement)
+  }
   return clonedDoc
 }
 
@@ -129,9 +134,7 @@ export async function extractPageContent(
   try {
     const { default: Defuddle, createMarkdownContent } = await import("defuddle/full")
     if (withoutPageTranslation) sourceHtml = serializeSourceDocument()
-    const snapshotDoc = createDefuddleSnapshotDocument(
-      sourceHtml ?? document.documentElement.outerHTML,
-    )
+    const snapshotDoc = createDefuddleSnapshotDocument(sourceHtml)
     if (withoutPageTranslation) {
       // Defuddle drops the first heading when it repeats the title.
       const sourceTitle = getSourceDocumentTitle()

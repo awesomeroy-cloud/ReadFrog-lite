@@ -139,6 +139,28 @@ interface ProtocolMap {
     glossaryTerms?: MatchedTerm[]
     glossaryRevision?: number
   }) => Promise<string>
+  enqueueTranslateBatch: (data: {
+    providerRef: SerializableProviderRef
+    langConfig: Config["language"]
+    webTitle?: string | null
+    webDescription?: string | null
+    webContent?: string | null
+    webSummary?: string | null
+    sessionId?: string
+    glossaryRevision?: number
+    items: Array<{
+      text: string
+      scheduleAt: number
+      hash: string
+      textFormat?: TranslationTextFormat
+      preserveLineBreaks?: boolean
+      forceRetranslation?: boolean
+      glossaryTerms?: MatchedTerm[]
+    }>
+  }) => Promise<
+    Array<{ ok: true; translation: string } | { ok: false; error: string; cancelled?: boolean }>
+  >
+  getCachedTranslationsBatch: (data: { hashes: string[] }) => Promise<Record<string, string>>
   cancelPageTranslationRequests: (data: { sessionId: string }) => void
   getOrGenerateWebPageSummary: (data: {
     providerRef: SerializableProviderRef

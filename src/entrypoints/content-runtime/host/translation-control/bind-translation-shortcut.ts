@@ -1,5 +1,6 @@
 import type { HotkeyChord } from "@tanstack/hotkeys"
 import type { PageTranslationManager } from "./page-translation"
+import type { Config } from "@/types/config/config"
 import { HotkeyManager } from "@tanstack/hotkeys"
 import { getLocalConfig } from "@/utils/config/storage"
 import { isFeatureOn } from "@/utils/features"
@@ -10,8 +11,11 @@ import { isShortcutEmpty, isValidShortcut } from "@/utils/shortcut"
  * off in simple mode the key is left to the page; switched off after this, the manager turns
  * a start down itself.
  */
-export async function bindTranslationShortcutKey(pageTranslationManager: PageTranslationManager) {
-  const config = await getLocalConfig()
+export async function bindTranslationShortcutKey(
+  pageTranslationManager: PageTranslationManager,
+  initialConfig?: Config | null,
+) {
+  const config = initialConfig === undefined ? await getLocalConfig() : initialConfig
   if (
     !config ||
     !isFeatureOn(config, "pageTranslation") ||

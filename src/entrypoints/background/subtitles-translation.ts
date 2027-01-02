@@ -1,7 +1,6 @@
 import type { SubtitlePromptContext } from "@/types/content"
 import { DEFAULT_PROVIDER_CONFIG } from "@read-frog/providers"
 import { cleanText } from "@/utils/content/utils"
-import { db } from "@/utils/db/dexie/db"
 import { Sha256Hex } from "@/utils/hash"
 import { executeTranslate } from "@/utils/host/translate/execute-translate"
 import { normalizePromptContextValue } from "@/utils/host/translate/translate-text"
@@ -9,11 +8,13 @@ import { onMessage } from "@/utils/message"
 import { getSubtitlesTranslatePrompt } from "@/utils/prompts/subtitles"
 import { canProviderRefGenerateText } from "@/utils/providers/provider-ref"
 import { RequestQueue } from "@/utils/request/request-queue"
+import { getCachedTranslationEntry, putCachedTranslationEntry } from "./translation-cache-store"
 import { getOrGenerateTranslationContextSummary } from "./translation-context-summary"
 import {
   createSubtitlesTranslationQueues,
   getLocalProviderConfig,
   shouldUseBatchQueue,
+  shouldUseMachineBatchQueue,
 } from "./translation-queues"
 
 /**
@@ -39,7 +40,7 @@ export function setupSubtitlesTranslationHandlers(): void {
   const machineQueue = createMachinePlaceholderQueue()
 
   onMessage("enqueueSubtitlesTranslateRequest", async (message) => {
-    const { requestQueue, batchQueue } = await queuesPromise
+    const { requestQueue, batchQueue, machineBatchQueue } = await queuesPromise
     const {
       data: {
         text,
@@ -56,7 +57,7 @@ export function setupSubtitlesTranslationHandlers(): void {
     } = message
 
     if (hash) {
-      const cached = await db.translationCache.get(hash)
+      const cached = await getCachedTranslationEntry(hash)
       if (cached) {
         return cached.translation
       }
@@ -84,6 +85,19 @@ export function setupSubtitlesTranslationHandlers(): void {
         glossaryRevision,
       }
       result = await batchQueue.enqueue(data)
+    } else if (shouldUseMachineBatchQueue(providerRef)) {
+      const localConfig = getLocalProviderConfig(providerRef)
+      if (!localConfig) {
+        throw new Error("Invalid local subtitle translation provider")
+      }
+      result = await machineBatchQueue.enqueue({
+        text,
+        langConfig,
+        provider: localConfig,
+        hash,
+        scheduleAt,
+        glossaryTerms,
+      })
     } else {
       // Unreachable for system refs — shouldUseBatchQueue always batches them —
       // but it must fail loudly rather than silently mistranslate if that ever
@@ -101,11 +115,7 @@ export function setupSubtitlesTranslationHandlers(): void {
     }
 
     if (result && hash) {
-      await db.translationCache.put({
-        key: hash,
-        translation: result,
-        createdAt: new Date(),
-      })
+      await putCachedTranslationEntry(hash, result)
     }
 
     return result
@@ -113,7 +123,7 @@ export function setupSubtitlesTranslationHandlers(): void {
 
   onMessage("translateSubtitleWithMachine", async (message) => {
     const { text, langConfig, hash } = message.data
-    const cached = await db.translationCache.get(hash)
+    const cached = await getCachedTranslationEntry(hash)
     if (cached) {
       return cached.translation
     }
@@ -132,7 +142,7 @@ export function setupSubtitlesTranslationHandlers(): void {
     )
 
     if (result) {
-      await db.translationCache.put({ key: hash, translation: result, createdAt: new Date() })
+      await putCachedTranslationEntry(hash, result)
     }
     return result
   })

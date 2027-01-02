@@ -435,6 +435,42 @@ export default class AppDB extends Dexie {
         conversationId,
         createdAt`,
     })
+    // v14 drops the unused full-text `translation` secondary index from
+    // translationCache (nothing queries by translated value; indexing every
+    // paragraph doubled IndexedDB write amplification and storage footprint).
+    this.version(14).stores({
+      translationCache: `
+        key,
+        createdAt`,
+      articleSummaryCache: `
+        key,
+        createdAt`,
+      aiSegmentationCache: `
+        key,
+        createdAt`,
+      glossary: `
+        id,
+        enabled,
+        createdAt`,
+      glossaryTerm: `
+        id,
+        glossaryId,
+        &[glossaryId+targetLang+matchKey],
+        enabled,
+        updatedAt`,
+      glossarySyncSnapshot: `
+        id`,
+      logRecord: `
+        ++id`,
+      chatConversation: `
+        id,
+        updatedAt,
+        waitingSince`,
+      chatImage: `
+        id,
+        conversationId,
+        createdAt`,
+    })
     this.translationCache.mapToClass(TranslationCache)
     this.articleSummaryCache.mapToClass(ArticleSummaryCache)
     this.aiSegmentationCache.mapToClass(AiSegmentationCache)
