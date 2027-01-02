@@ -167,35 +167,6 @@ describe("UserscriptTranslator", () => {
     ])
     expect(htmlResults).toEqual(["<b>你好</b>", "<b>你好</b>"])
     expect(googleFetcher).toHaveBeenCalledTimes(2)
-
-    const deeplFetcher = vi.fn<typeof fetch>(async () =>
-      Response.json({ translations: [{ text: "你好" }, { text: "世界" }] }),
-    )
-    const t2 = new UserscriptTranslator(deeplFetcher, undefined, { batchDelayMs: 5 })
-    const dlResults = await Promise.all([
-      t2.translate("Hello", {
-        ...DEFAULT_USERSCRIPT_CONFIG,
-        translator: {
-          provider: "deepl",
-          baseURL: "https://api-free.deepl.com/v2",
-          apiKey: "dl-key",
-          model: "",
-          customPrompt: "",
-        },
-      }),
-      t2.translate("World", {
-        ...DEFAULT_USERSCRIPT_CONFIG,
-        translator: {
-          provider: "deepl",
-          baseURL: "https://api-free.deepl.com/v2",
-          apiKey: "dl-key",
-          model: "",
-          customPrompt: "",
-        },
-      }),
-    ])
-    expect(dlResults).toEqual(["你好", "世界"])
-    expect(deeplFetcher).toHaveBeenCalledOnce()
   })
 
   it("translates via OpenAI-compatible chat/completions", async () => {

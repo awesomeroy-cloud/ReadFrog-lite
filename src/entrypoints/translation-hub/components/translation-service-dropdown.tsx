@@ -18,7 +18,6 @@ import {
   filterEnabledProvidersConfig,
   getLLMProvidersConfig,
   getNonAPIProvidersConfig,
-  getPureAPIProvidersConfig,
   getTranslateProvidersConfig,
 } from "@/utils/config/helpers"
 import { PROVIDER_ITEMS } from "@/utils/constants/providers"
@@ -144,7 +143,6 @@ export function TranslationServiceSelect({ className }: { className?: string }) 
 
   const llmProviders = getLLMProvidersConfig(filteredProvidersConfig)
   const nonAPIProviders = getNonAPIProvidersConfig(filteredProvidersConfig)
-  const pureAPIProviders = getPureAPIProvidersConfig(filteredProvidersConfig)
 
   return (
     <Select multiple value={selectedIds} onValueChange={setSelectedIds}>
@@ -165,15 +163,10 @@ export function TranslationServiceSelect({ className }: { className?: string }) 
         </SelectValue>
       </SelectTrigger>
       <SelectContent>
-        {(nonAPIProviders.length > 0 || pureAPIProviders.length > 0) && (
+        {nonAPIProviders.length > 0 && (
           <SelectGroup>
             <SelectLabel>{i18n.t("translateService.normalTranslator")}</SelectLabel>
             {nonAPIProviders.map(({ id, name, provider }) => (
-              <SelectItem key={id} value={id}>
-                <ProviderIcon logo={PROVIDER_ITEMS[provider].logo(theme)} name={name} size="sm" />
-              </SelectItem>
-            ))}
-            {pureAPIProviders.map(({ id, name, provider }) => (
               <SelectItem key={id} value={id}>
                 <ProviderIcon logo={PROVIDER_ITEMS[provider].logo(theme)} name={name} size="sm" />
               </SelectItem>

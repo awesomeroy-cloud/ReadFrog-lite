@@ -154,4 +154,99 @@ describe("Phase 1 & 2 performance invariants", () => {
     // Completed immediately via binary split without 1s + 2s + 4s backoff
     expect(elapsedMs).toBeLessThan(100)
   })
+
+  it("BatchQueue shouldSplitOnError bisects on 413/TypeError but does not split on 429", async () => {
+    const splitSizes: number[] = []
+    const splitQueue = new BatchQueue<string, string>({
+      maxCharactersPerBatch: 10_000,
+      maxItemsPerBatch: 4,
+      batchDelay: 0,
+      maxRetries: 0,
+      enableFallbackToIndividual: false,
+      shouldSplitOnError: (err) => err instanceof TypeError || err.message.includes("413"),
+      getBatchKey: () => "k",
+      getCharacters: (s) => s.length,
+      executeBatch: async (items) => {
+        splitSizes.push(items.length)
+        if (items.length > 2) throw new Error("HTTP 413 Payload Too Large")
+        return items.map((item) => `ok:${item}`)
+      },
+    })
+
+    const splitResults = await Promise.all(["a", "b", "c", "d"].map((x) => splitQueue.enqueue(x)))
+    expect(splitResults).toEqual(["ok:a", "ok:b", "ok:c", "ok:d"])
+    expect(splitSizes).toEqual([4, 2, 2])
+
+    const rateLimitSizes: number[] = []
+    const rateLimitQueue = new BatchQueue<string, string>({
+      maxCharactersPerBatch: 10_000,
+      maxItemsPerBatch: 4,
+      batchDelay: 0,
+      maxRetries: 0,
+      enableFallbackToIndividual: false,
+      shouldSplitOnError: (err) => err instanceof TypeError || err.message.includes("413"),
+      getBatchKey: () => "k",
+      getCharacters: (s) => s.length,
+      executeBatch: async (items) => {
+        rateLimitSizes.push(items.length)
+        throw new Error("HTTP 429 Too Many Requests")
+      },
+    })
+
+    const settled = await Promise.allSettled(
+      ["a", "b", "c", "d"].map((x) => rateLimitQueue.enqueue(x)),
+    )
+    expect(settled.every((r) => r.status === "rejected")).toBe(true)
+    expect(rateLimitSizes).toEqual([4])
+  })
+
+  it("cancels coalesced batch translation if page session ends while cache lookup is in-flight", async () => {
+    const sessionId = beginPageTranslationSession()
+    const config = structuredClone(DEFAULT_CONFIG)
+    const providerConfig = resolvePageTranslationProvider(config)
+
+    mocks.sendMessage.mockImplementation(async (type: string) => {
+      if (type === "getCachedTranslationsBatch") {
+        endPageTranslationSession()
+        return {}
+      }
+      throw new Error(`Should not send ${type} after session ended`)
+    })
+
+    const settled = await Promise.allSettled([
+      translateTextCore({
+        text: "In-flight cancel check 1",
+        langConfig: config.language,
+        providerConfig,
+        sessionId,
+      }),
+      translateTextCore({
+        text: "In-flight cancel check 2",
+        langConfig: config.language,
+        providerConfig,
+        sessionId,
+      }),
+    ])
+
+    expect(settled.map((r) => r.status)).toEqual(["rejected", "rejected"])
+    expect(settled.map((r) => (r.status === "rejected" ? String(r.reason) : ""))).toEqual([
+      expect.stringMatching(/cancel/i),
+      expect.stringMatching(/cancel/i),
+    ])
+
+    expect(
+      mocks.sendMessage.mock.calls.filter(([type]) => type === "getCachedTranslationsBatch"),
+    ).toHaveLength(1)
+    expect(
+      mocks.sendMessage.mock.calls.filter(
+        ([type]) => type === "enqueueTranslateBatch" || type === "enqueueTranslateRequest",
+      ),
+    ).toHaveLength(0)
+  })
+
+  it("Unicode Latin script fast-path handles diacritics without ASCII false negatives", () => {
+    expect(couldTextBeLanguage("Été œuvre naïve", "fr")).toBe(true)
+    expect(couldTextBeLanguage("Übung Straße", "de")).toBe(true)
+    expect(couldTextBeLanguage("这是一段纯中文文本。", "fr")).toBe(false)
+  })
 })

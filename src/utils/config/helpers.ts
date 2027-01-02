@@ -14,12 +14,12 @@ import {
   isAPIProviderConfig,
   isLLMProviderConfig,
   isNonAPIProviderConfig,
-  isPureAPIProviderConfig,
   isTranslateProviderConfig,
 } from "@read-frog/providers"
 import { FEATURE_KEYS, FEATURE_PROVIDER_DEFS } from "@/utils/constants/feature-providers"
 import { getSelectionToolbarActions, patchSelectionToolbarAction } from "@/utils/custom-actions"
 import { getUsableProviderIdsForCapability } from "@/utils/providers/provider-availability"
+import { isRemovedProviderType } from "@/utils/providers/provider-registry"
 
 export function getProviderConfigById<T extends ProviderConfig>(
   providersConfig: T[],
@@ -33,13 +33,15 @@ export function getLLMProvidersConfig(providersConfig: ProvidersConfig): LLMProv
 }
 
 export function getAPIProvidersConfig(providersConfig: ProvidersConfig): APIProviderConfig[] {
-  return providersConfig.filter(isAPIProviderConfig)
+  return providersConfig.filter(
+    (p): p is APIProviderConfig => !isRemovedProviderType(p.provider) && isAPIProviderConfig(p),
+  )
 }
 
 export function getPureAPIProvidersConfig(
-  providersConfig: ProvidersConfig,
+  _providersConfig: ProvidersConfig,
 ): PureAPIProviderConfig[] {
-  return providersConfig.filter(isPureAPIProviderConfig)
+  return []
 }
 
 export function getNonAPIProvidersConfig(providersConfig: ProvidersConfig): NonAPIProviderConfig[] {
@@ -49,7 +51,10 @@ export function getNonAPIProvidersConfig(providersConfig: ProvidersConfig): NonA
 export function getTranslateProvidersConfig(
   providersConfig: ProvidersConfig,
 ): TranslateProviderConfig[] {
-  return providersConfig.filter(isTranslateProviderConfig)
+  return providersConfig.filter(
+    (p): p is TranslateProviderConfig =>
+      !isRemovedProviderType(p.provider) && isTranslateProviderConfig(p),
+  )
 }
 
 export function filterEnabledProvidersConfig(providersConfig: ProvidersConfig): ProvidersConfig {

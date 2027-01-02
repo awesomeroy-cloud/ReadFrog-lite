@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DEFAULT_CONFIG } from "@/utils/constants/config"
+import { PARAGRAPH_ATTRIBUTE } from "@/utils/constants/dom-labels"
 import { cancelSpinnerAnimation, createLightweightSpinner } from "@/utils/host/translate/ui/spinner"
 import { batchDOMLayoutFixup } from "../batch-dom"
 import { walkAndLabelElement } from "../traversal"
@@ -125,5 +126,49 @@ describe("Phase 3 DOM engine performance invariants", () => {
     expect(spinners[99]!.style.borderTopColor).toBe("var(--read-frog-muted-foreground)")
 
     for (const spinner of spinners) cancelSpinnerAnimation(spinner)
+  })
+
+  it("enforces includeSelectors when walking document.documentElement and resets scope across ShadowRoot", () => {
+    Object.defineProperty(window, "location", {
+      value: new URL("https://include-root.example.org/page"),
+      writable: true,
+    })
+    document.body.innerHTML = `
+      <article>
+        <p id="inside">Inside article</p>
+        <div id="shadow-host"></div>
+      </article>
+      <aside><p id="outside">Outside article</p></aside>
+    `
+    const shadow = document.getElementById("shadow-host")!.attachShadow({ mode: "open" })
+    const shadowOutside = document.createElement("p")
+    shadowOutside.id = "shadow-outside"
+    shadowOutside.textContent = "Inside shadow without matching article"
+    const shadowArticle = document.createElement("article")
+    const shadowInside = document.createElement("p")
+    shadowInside.id = "shadow-inside"
+    shadowInside.textContent = "Inside shadow article"
+    shadowArticle.append(shadowInside)
+    shadow.append(shadowOutside, shadowArticle)
+
+    const config = structuredClone(DEFAULT_CONFIG)
+    config.siteRules = {
+      userRules: [
+        {
+          id: "root-include-rule",
+          matches: "include-root.example.org",
+          includeSelectors: ["article"],
+        },
+      ],
+      disabledBuiltInRules: [],
+    }
+
+    // Walking document.documentElement has parentElement === null; must NOT bypass includeSelectors
+    walkAndLabelElement(document.documentElement, "walk-root-include", config)
+
+    expect(document.getElementById("inside")!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(true)
+    expect(document.getElementById("outside")!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(false)
+    expect(shadowOutside.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(false)
+    expect(shadowInside.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(true)
   })
 })

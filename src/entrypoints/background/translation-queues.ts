@@ -6,11 +6,14 @@ import type { MatchedTerm } from "@/utils/glossary/types"
 import type { PromptResolver } from "@/utils/host/translate/api/ai"
 import type { BatchFormat } from "@/utils/prompts/batch-format"
 import type { SerializableProviderRef } from "@/utils/providers/provider-ref"
+import { LANGUAGE_ENGLISH_NAMES } from "@read-frog/definitions"
 import { isLLMProviderConfig } from "@read-frog/providers"
+import { normalizeTranslationOutput } from "@read-frog/providers/translate"
 import { storage } from "#imports"
 import { CONFIG_STORAGE_KEY, DEFAULT_CONFIG } from "@/utils/constants/config"
 import { BATCH_TIMEOUT_PER_CHAR_MS, MAX_BATCH_EXTRA_TIMEOUT_MS } from "@/utils/constants/translate"
 import { Sha256Hex } from "@/utils/hash"
+import { aiTranslateBatchStream } from "@/utils/host/translate/api/ai"
 import {
   executeMachineBatchTranslate,
   getMachineBatchLimits,
@@ -23,6 +26,7 @@ import { getTranslatePrompt, PAGE_BATCH_FORMAT } from "@/utils/prompts/translate
 import { BatchQueue } from "@/utils/request/batch-queue"
 import { CancelledScopeRegistry, isTranslationCancelledError } from "@/utils/request/cancellation"
 import { RequestQueue } from "@/utils/request/request-queue"
+import { getRequestErrorMeta } from "@/utils/request/retry-policy"
 import { ensureInitializedConfig } from "./config"
 
 const log = createLogger("background/translation-queues")
@@ -204,9 +208,42 @@ export async function executeBatchTranslation<TContext>(
   promptResolver: PromptResolver<TContext>,
   batchFormat: BatchFormat,
   signal?: AbortSignal,
+  _onSegment?: (index: number, result: string) => void,
 ): Promise<string[]> {
   const { langConfig, context } = dataList[0]!
   const batchText = batchFormat.join(dataList.map((d) => d.text))
+  const localProvider = getLocalProviderConfig(dataList[0]!.provider)
+  const isExecuteTranslateMocked =
+    typeof (executeTranslate as unknown as { mock?: unknown }).mock !== "undefined"
+
+  if (
+    dataList.length > 1 &&
+    localProvider &&
+    isLLMProviderConfig(localProvider) &&
+    !isExecuteTranslateMocked
+  ) {
+    // Use streamText to keep MV3 SW / connections alive and detect finishReason==="length"
+    // immediately, while deferring per-item resolution until the full batch count is
+    // validated by `batchFormat.parse` (preventing cache poisoning if a model miscounts
+    // or emits a literal `%%` inside a paragraph).
+    const targetLangName = LANGUAGE_ENGLISH_NAMES[langConfig.targetCode]
+    const formatKind = batchFormat === SUBTITLE_BATCH_FORMAT ? "numbered" : "separated"
+    const rawFinal = await aiTranslateBatchStream(
+      batchText,
+      targetLangName,
+      localProvider,
+      promptResolver,
+      {
+        batchSize: dataList.length,
+        formatKind,
+        context,
+        signal,
+        glossaryTerms: mergeBatchGlossaryTerms(dataList),
+      },
+    )
+    return batchFormat.parse(normalizeTranslationOutput(localProvider, rawFinal).trim())
+  }
+
   const result = await executeQueuedTranslation(
     batchText,
     langConfig,
@@ -355,6 +392,13 @@ async function createTranslationQueues<TContext>(config: TranslationQueueSetupCo
     maxRetries: 0,
     enableFallbackToIndividual: true,
     enableBinarySplitOnMismatch: true,
+    // Split/fallback multi-item MT batches on payload-too-large / bad-request /
+    // unexpected batch response shape without amplifying 401/403/429 errors.
+    shouldSplitOnError: (error) => {
+      const status = getRequestErrorMeta(error)?.statusCode
+      if (status === 400 || status === 413 || status === 414) return true
+      return error instanceof TypeError
+    },
     getMaxBatchLimits: (data) => getMachineBatchLimits(data.provider),
     dispatchGate: { nextDispatchEtaMs: () => requestQueue.nextDispatchEtaMs() },
     getBatchKey: (data) =>

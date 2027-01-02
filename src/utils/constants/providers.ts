@@ -20,8 +20,6 @@ import {
 import { camelCase } from "case-anything"
 import customProviderLogo from "@/assets/providers/custom-provider.svg?url&no-inline"
 import customResponsesLogo from "@/assets/providers/custom-responses.svg?url&no-inline"
-import deeplxLogoDark from "@/assets/providers/deeplx-dark.svg?url&no-inline"
-import deeplxLogoLight from "@/assets/providers/deeplx-light.svg?url&no-inline"
 import ifapiLogoDark from "@/assets/providers/ifapi-dark.svg?url&no-inline"
 import ifapiLogoLight from "@/assets/providers/ifapi-light.svg?url&no-inline"
 import jalapenoCloudLogo from "@/assets/providers/jalapeno-cloud.png?url&no-inline"
@@ -37,8 +35,8 @@ export const PROVIDER_ATTRIBUTION: ProviderAttribution = {
 const PROVIDER_LOGOS: Record<AllProviderTypes, (theme: Theme) => string> = {
   "microsoft-translate": getLobeIconsCDNUrlFn("microsoft-color"),
   "google-translate": getLobeIconsCDNUrlFn("google-color"),
-  deeplx: (theme: Theme) => (theme === "light" ? deeplxLogoLight : deeplxLogoDark),
-  deepl: (theme: Theme) => (theme === "light" ? deeplxLogoLight : deeplxLogoDark),
+  deeplx: () => "",
+  deepl: () => "",
   jalapenocloud: () => jalapenoCloudLogo,
   ifapi: (theme: Theme) => (theme === "light" ? ifapiLogoLight : ifapiLogoDark),
   atlascloud: getLobeIconsCDNUrlFn("atlascloud"),

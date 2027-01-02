@@ -139,6 +139,43 @@ export default defineConfig({
     // On the files themselves, as it is the bundler that decides how a character is written:
     // a new version of it left Chat unable to read any page (1.71.0), with every test passing.
     "build:done": async (wxt, output) => {
+      // Chrome MV3 background runs in ServiceWorkerGlobalScope where dynamic `import()`
+      // is spec-disallowed (TypeError) and Vite's `__vitePreload` crashes (`document is not defined`).
+      // Fail the build if background.js or any statically imported chunk emits a dynamic chunk import.
+      if (wxt.config.command === "build" && wxt.config.manifestVersion === 3) {
+        const bgFile = path.join(wxt.config.outDir, "background.js")
+        const visited = new Set<string>()
+        const queue = [bgFile]
+        const staticImportRe = /from\s*["'](\.[^"']+\.js)["']/g
+        const dynamicChunkImportRe = /\bimport\s*\(\s*["'`](\.\/[^"'`]+)["'`]/g
+        // Upstream third-party dead code branches (Mistral livekit voice & Vercel OIDC)
+        // that are never invoked in the extension Service Worker.
+        const allowedUpstreamDeadImports = /^\.\/(?:mistral-|index-browser-)/
+        while (queue.length > 0) {
+          const current = queue.pop()!
+          if (visited.has(current)) continue
+          visited.add(current)
+          let code: string
+          try {
+            code = await readFile(current, "utf8")
+          } catch {
+            continue
+          }
+          for (const match of code.matchAll(dynamicChunkImportRe)) {
+            const targetChunk = match[1]!
+            if (!allowedUpstreamDeadImports.test(targetChunk)) {
+              throw new Error(
+                `MV3 Service Worker bundle "${path.relative(wxt.config.outDir, current)}" dynamically imports "${targetChunk}", which throws TypeError in ServiceWorkerGlobalScope`,
+              )
+            }
+          }
+          for (const match of code.matchAll(staticImportRe)) {
+            const target = path.resolve(path.dirname(current), match[1]!)
+            if (!visited.has(target)) queue.push(target)
+          }
+        }
+      }
+
       for (const { entrypoints, chunks } of output.steps) {
         const built = [entrypoints].flat()
         if (!built.some(({ type }) => IN_PAGE_ENTRYPOINT_TYPES.has(type))) continue

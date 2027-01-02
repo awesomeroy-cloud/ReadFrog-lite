@@ -44,16 +44,6 @@ function toGoogleTargetLang(targetLang: string): string {
   return targetLang
 }
 
-function toDeepLTargetLang(targetLang: string): string {
-  const normalized = targetLang.trim().toUpperCase()
-  if (normalized === "ZH-HANS" || normalized === "ZH-CN" || normalized === "ZH") return "ZH-HANS"
-  if (normalized === "ZH-HANT" || normalized === "ZH-TW" || normalized === "ZH-HK") {
-    return "ZH-HANT"
-  }
-  if (normalized === "EN") return "EN-US"
-  return normalized
-}
-
 function makeCacheKey(
   text: string,
   config: UserscriptConfig,
@@ -328,9 +318,6 @@ export class UserscriptTranslator {
       }
       return this.translateBatchGoogle(texts, config.targetLang)
     }
-    if (provider === "deepl") {
-      return this.translateBatchDeepL(texts, config, textFormat)
-    }
     return this.translateBatchLLM(texts, config, textFormat)
   }
 
@@ -387,43 +374,6 @@ export class UserscriptTranslator {
       }
     }
     return out
-  }
-
-  private async translateBatchDeepL(
-    texts: string[],
-    config: UserscriptConfig,
-    textFormat: UserscriptTextFormat,
-  ): Promise<string[]> {
-    const baseURL = normalizeBaseURL(
-      config.translator.baseURL,
-      TRANSLATOR_PROVIDER_DEFAULTS.deepl.baseURL,
-    )
-    const apiKey = config.translator.apiKey.trim()
-    if (!apiKey && !isLocalUrl(baseURL)) {
-      throw new Error("DeepL API Key is required.")
-    }
-
-    const response = await this.fetcher(`${baseURL}/translate`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(apiKey ? { Authorization: `DeepL-Auth-Key ${apiKey}` } : {}),
-      },
-      body: JSON.stringify({
-        text: texts,
-        target_lang: toDeepLTargetLang(config.targetLang),
-        ...(textFormat === "html" ? { tag_handling: "html" } : {}),
-      }),
-    })
-    if (!response.ok) throw await formatHttpError(response)
-    const data = (await response.json()) as {
-      translations?: Array<{ text?: string }>
-    }
-    const items = data.translations ?? []
-    if (items.length !== texts.length) {
-      throw new Error(`DeepL returned ${items.length} translations for ${texts.length} inputs`)
-    }
-    return items.map((item) => item.text?.trim() ?? "")
   }
 
   private async callLLMOnce(

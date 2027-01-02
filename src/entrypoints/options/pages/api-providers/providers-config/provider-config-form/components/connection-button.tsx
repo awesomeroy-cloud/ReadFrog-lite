@@ -190,7 +190,7 @@ function ConnectionTestButtonBody({ providerConfig }: { providerConfig: APIProvi
       variant="outline"
       className="gap-2"
       onClick={handleTestConnection}
-      disabled={mutation.isPending || (!apiKey && provider !== "deeplx" && provider !== "ollama")}
+      disabled={mutation.isPending || (!apiKey && provider !== "ollama")}
     >
       {mutation.isPending ? (
         <>

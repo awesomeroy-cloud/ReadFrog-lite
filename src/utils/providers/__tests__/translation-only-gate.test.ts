@@ -17,7 +17,7 @@ describe("providerSupportsTranslationOnlyMode", () => {
 
   it("allows every provider not on that list", () => {
     expect(providerSupportsTranslationOnlyMode("google-translate")).toBe(true)
-    expect(providerSupportsTranslationOnlyMode("deeplx")).toBe(true)
+    expect(providerSupportsTranslationOnlyMode("openai")).toBe(true)
   })
 })
 

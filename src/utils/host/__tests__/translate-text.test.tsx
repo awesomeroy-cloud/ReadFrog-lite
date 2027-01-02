@@ -35,8 +35,6 @@ vi.mock("@/utils/message", () => ({
 vi.mock("@read-frog/providers/translate", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@read-frog/providers/translate")>()),
   googleTranslate: vi.fn<(...args: any[]) => any>(),
-  deeplTranslate: vi.fn<(...args: any[]) => any>(),
-  deeplxTranslate: vi.fn<(...args: any[]) => any>(),
 }))
 
 vi.mock("@/utils/prompts/translate", () => ({
@@ -57,8 +55,6 @@ vi.mock("@/utils/host/translate/webpage-summary", () => ({
 
 let mockSendMessage: any
 let mockGoogleTranslate: any
-let mockDeepLTranslate: any
-let mockDeepLXTranslate: any
 let mockGetConfigFromStorage: any
 let mockGetTranslatePrompt: any
 let mockGetOrCreateWebPageContext: any
@@ -73,8 +69,6 @@ describe("translate-text", () => {
     mockSendMessage = vi.mocked((await import("@/utils/message")).sendMessage)
     const translateClients = await import("@read-frog/providers/translate")
     mockGoogleTranslate = vi.mocked(translateClients.googleTranslate)
-    mockDeepLTranslate = vi.mocked(translateClients.deeplTranslate)
-    mockDeepLXTranslate = vi.mocked(translateClients.deeplxTranslate)
     mockGetConfigFromStorage = vi.mocked((await import("@/utils/config/storage")).getLocalConfig)
     mockGetTranslatePrompt = vi.mocked(
       (await import("@/utils/prompts/translate")).getTranslatePrompt,
@@ -676,7 +670,7 @@ describe("translate-text", () => {
       })
     })
 
-    it("forwards html text format to DeepL", async () => {
+    it("rejects removed DeepL and DeepLX providers", async () => {
       const deeplProviderConfig = {
         id: "deepl-default",
         enabled: true,
@@ -684,19 +678,6 @@ describe("translate-text", () => {
         provider: "deepl" as const,
         apiKey: "test-key",
       }
-      const html = '<p class="message">Hello</p>'
-      mockDeepLTranslate.mockResolvedValue("<p>你好</p>")
-
-      await executeTranslate(html, langConfig, deeplProviderConfig, getTranslatePrompt, {
-        textFormat: "html",
-      })
-
-      expect(mockDeepLTranslate).toHaveBeenCalledWith(html, "en", "zh-Hans", deeplProviderConfig, {
-        textFormat: "html",
-      })
-    })
-
-    it("forwards html text format to DeepLX", async () => {
       const deeplxProviderConfig = {
         id: "deeplx-default",
         enabled: true,
@@ -705,22 +686,13 @@ describe("translate-text", () => {
         apiKey: "test-key",
         baseURL: "https://api.deeplx.org/{{apiKey}}/translate",
       }
-      const html = '<p class="message">Hello</p>'
-      mockDeepLXTranslate.mockResolvedValue("<p>你好</p>")
 
-      await executeTranslate(html, langConfig, deeplxProviderConfig, getTranslatePrompt, {
-        textFormat: "html",
-      })
-
-      expect(mockDeepLXTranslate).toHaveBeenCalledWith(
-        html,
-        "en",
-        "zh-Hans",
-        deeplxProviderConfig,
-        {
-          textFormat: "html",
-        },
-      )
+      await expect(
+        executeTranslate("Hello", langConfig, deeplProviderConfig, getTranslatePrompt),
+      ).rejects.toThrow("Unsupported provider: deepl")
+      await expect(
+        executeTranslate("Hello", langConfig, deeplxProviderConfig, getTranslatePrompt),
+      ).rejects.toThrow("Unsupported provider: deeplx")
     })
   })
 })

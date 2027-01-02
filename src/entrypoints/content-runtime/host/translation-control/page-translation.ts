@@ -86,7 +86,7 @@ import {
   resolvePageTranslationProvider,
   resolvePageTranslationProviderOrNull,
 } from "@/utils/providers/provider-ref"
-import { removeReactShadowHost } from "@/utils/react-shadow-host/create-shadow-host"
+import { removeReactShadowHost } from "@/utils/react-shadow-host/remove-shadow-host"
 import { isTranslationCancelledError } from "@/utils/request/cancellation"
 import { createWorkPacer } from "@/utils/scheduler"
 import { getDocumentSiteRule } from "@/utils/site-rules/effective"

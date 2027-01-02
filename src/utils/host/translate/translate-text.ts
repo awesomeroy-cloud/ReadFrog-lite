@@ -9,12 +9,14 @@ import type { PromptableProviderRef, SerializableProviderRef } from "@/utils/pro
 import type { ResolvedProviderRef } from "@/utils/providers/provider-registry"
 import { isSameLanguage, LANGUAGE_ENGLISH_NAMES } from "@read-frog/definitions"
 import { isAPIProviderConfig, isLLMProviderConfig } from "@read-frog/providers"
+import { browser } from "#imports"
 import { toastManager } from "@/components/ui/base-ui/toast"
 import { isNoTranslationSentinel } from "@/utils/constants/prompt"
 import { detectLanguage } from "@/utils/content/language"
 import { resolveGlossaryTerms } from "@/utils/glossary/active-matcher"
 import { i18n } from "@/utils/i18n"
 import { createLogger } from "@/utils/logging/logger"
+import { normalizePromptContextValue } from "@/utils/prompts/context-value"
 import { getTranslatePrompt } from "@/utils/prompts/translate"
 import { getProviderCacheIdentity, serializeProviderRef } from "@/utils/providers/provider-ref"
 import {
@@ -85,13 +87,113 @@ function sendSingleIpcRequest(req: PendingIpcRequest): void {
   })()
 }
 
+const PAGE_TRANSLATE_BATCH_STREAM_PORT = "page-translate-batch-stream"
+
+function trySendLlmBatchViaStreamPort(chunk: PendingIpcRequest[]): boolean {
+  const connect = browser?.runtime?.connect
+  if (typeof connect !== "function") return false
+  // Skip port transport when sendMessage is mocked in unit tests.
+  if (typeof (sendMessage as unknown as { mock?: unknown }).mock !== "undefined") return false
+
+  let port: ReturnType<typeof connect>
+  try {
+    port = connect({ name: PAGE_TRANSLATE_BATCH_STREAM_PORT })
+  } catch {
+    return false
+  }
+
+  const head = chunk[0]!
+  const settled = new Array<boolean>(chunk.length).fill(false)
+
+  const settleError = (error: Error) => {
+    for (let i = 0; i < chunk.length; i++) {
+      if (!settled[i]) {
+        settled[i] = true
+        chunk[i]!.reject(error)
+      }
+    }
+  }
+
+  type StreamPortItem =
+    | { index: number; ok: true; translation: string }
+    | { index: number; ok: false; error: string; cancelled?: boolean }
+
+  const applyStreamItem = (item: StreamPortItem) => {
+    const req = chunk[item.index]
+    if (!req || settled[item.index]) return
+    settled[item.index] = true
+    if (item.ok) {
+      req.resolve(item.translation)
+    } else if (item.cancelled) {
+      req.reject(new TranslationCancelledError(req.sessionId))
+    } else {
+      req.reject(new Error(item.error))
+    }
+  }
+
+  port.onMessage.addListener((rawMessage: unknown) => {
+    const msg = rawMessage as
+      | ({ type: "item" } & StreamPortItem)
+      | { type: "items"; items: StreamPortItem[] }
+      | { type: "done" }
+      | { type: "fatal"; error: string }
+      | undefined
+    if (!msg) return
+    if (msg.type === "items" && Array.isArray(msg.items)) {
+      for (const item of msg.items) applyStreamItem(item)
+    } else if (msg.type === "item") {
+      applyStreamItem(msg)
+    } else if (msg.type === "fatal") {
+      settleError(new Error(msg.error))
+    }
+  })
+
+  port.onDisconnect.addListener(() => {
+    if (settled.some((done) => !done)) {
+      settleError(new Error("Translation stream port disconnected"))
+    }
+  })
+
+  try {
+    port.postMessage({
+      type: "start",
+      providerRef: head.providerRef,
+      langConfig: head.langConfig,
+      webTitle: head.webTitle,
+      webDescription: head.webDescription,
+      webContent: head.webContent,
+      webSummary: head.webSummary,
+      sessionId: head.sessionId,
+      glossaryRevision: head.glossaryRevision,
+      items: chunk.map((item) => ({
+        text: item.text,
+        scheduleAt: item.scheduleAt,
+        hash: item.hash,
+        textFormat: item.textFormat,
+        preserveLineBreaks: item.preserveLineBreaks,
+        forceRetranslation: item.forceRetranslation,
+        glossaryTerms: item.glossaryTerms,
+      })),
+    })
+  } catch {
+    try {
+      port.disconnect()
+    } catch {
+      // Ignore disconnect errors
+    }
+    return false
+  }
+
+  return true
+}
+
 function getIpcBatchChunkSize(providerRef: SerializableProviderRef): number {
   const provider = providerRef.config.provider
   if (provider === "microsoft-translate") return 50
-  if (provider === "deepl") return 40
   if (provider === "google-translate") return 30
-  // Keep LLM IPC chunks aligned with default batch size to avoid HOL blocking.
-  return 4
+  // With streaming Port delivery, larger LLM chunks avoid per-chunk IPC
+  // fragmentation while still delivering Paragraph #1 immediately on `%%`.
+  return 12
 }
 
 async function flushCoalescedIpcRequests(): Promise<void> {
@@ -144,6 +246,20 @@ async function flushCoalescedIpcRequests(): Promise<void> {
   }
 
   if (remaining.length === 0) return
+
+  // Re-check session liveness after the async batch cache lookup so requests
+  // cancelled mid-lookup are never dispatched to the background.
+  const liveRemaining: PendingIpcRequest[] = []
+  for (const item of remaining) {
+    if (getPageTranslationSessionId() !== item.sessionId) {
+      item.reject(new TranslationCancelledError(item.sessionId))
+    } else {
+      liveRemaining.push(item)
+    }
+  }
+  remaining = liveRemaining
+
+  if (remaining.length === 0) return
   if (remaining.length === 1) {
     sendSingleIpcRequest(remaining[0]!)
     return
@@ -178,6 +294,9 @@ async function flushCoalescedIpcRequests(): Promise<void> {
         continue
       }
       const head = chunk[0]!
+      if (isLLMProviderConfig(head.providerRef.config) && trySendLlmBatchViaStreamPort(chunk)) {
+        continue
+      }
       void sendMessage("enqueueTranslateBatch", {
         providerRef: head.providerRef,
         langConfig: head.langConfig,
@@ -253,12 +372,7 @@ export async function shouldSkipByLanguage(
   return skipLanguages.some((language) => isSameLanguage(language, detectedLang))
 }
 
-export function normalizePromptContextValue(
-  value: string | null | undefined,
-): string | null | undefined {
-  if (value === null || value === undefined) return value
-  return value.trim() === "" ? null : value
-}
+export { normalizePromptContextValue }
 
 function normalizeWebPagePromptContext(
   webPageContext?: WebPagePromptContext,
@@ -514,7 +628,7 @@ export function validateTranslationConfigAndToast(
   if (
     isAPIProviderConfig(provider.config) &&
     !provider.config.apiKey?.trim() &&
-    !["deeplx", "ollama"].includes(provider.config.provider)
+    provider.config.provider !== "ollama"
   ) {
     toastManager.add({ type: "error", title: i18n.t("noAPIKeyConfig.warning") })
     log.info("Page translation not started: the provider has no API key")

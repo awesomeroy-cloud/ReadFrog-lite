@@ -4,7 +4,7 @@ import type { Config } from "@/types/config/config"
 import type { TranslationNodeStylePreset } from "@/types/config/translate"
 import { GOOGLE_TRANSLATE_PROVIDER_ID } from "@read-frog/providers"
 
-export type UserscriptTranslatorProvider = "google" | "deepl" | "openai" | "gemini" | "claude"
+export type UserscriptTranslatorProvider = "google" | "openai" | "gemini" | "claude"
 export type UserscriptDisplayMode = "bilingual" | "translationOnly"
 export type UserscriptTranslationStyle = TranslationNodeStylePreset
 export type UserscriptTTSProvider = "browser" | "gemini" | "grok" | "openai"
@@ -42,7 +42,6 @@ export const TRANSLATOR_PROVIDER_DEFAULTS: Record<
   { baseURL: string; model: string }
 > = {
   google: { baseURL: "", model: "" },
-  deepl: { baseURL: "https://api-free.deepl.com/v2", model: "" },
   openai: { baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   gemini: {
     baseURL: "https://generativelanguage.googleapis.com/v1beta",
@@ -96,7 +95,7 @@ export const DEFAULT_USERSCRIPT_CONFIG: UserscriptConfig = {
   },
 }
 
-const VALID_TRANSLATORS = new Set<string>(["google", "deepl", "openai", "gemini", "claude"])
+const VALID_TRANSLATORS = new Set<string>(["google", "openai", "gemini", "claude"])
 const VALID_STYLES = new Set<string>(USERSCRIPT_TRANSLATION_STYLES.map((item) => item.value))
 const VALID_TTS_PROVIDERS = new Set<string>(["browser", "gemini", "grok", "openai"])
 
@@ -216,20 +215,6 @@ function buildExtensionProviders(config: UserscriptConfig): {
 
   if (config.translator.provider === "google") {
     return { providersConfig: [googleProvider], providerId: GOOGLE_TRANSLATE_PROVIDER_ID }
-  }
-
-  if (config.translator.provider === "deepl") {
-    const customProvider = {
-      id: USERSCRIPT_CUSTOM_PROVIDER_ID,
-      name: "DeepL",
-      enabled: true,
-      provider: "deepl" as const,
-      apiKey: config.translator.apiKey || "userscript-key",
-    }
-    return {
-      providersConfig: [googleProvider, customProvider],
-      providerId: USERSCRIPT_CUSTOM_PROVIDER_ID,
-    }
   }
 
   const defaults = TRANSLATOR_PROVIDER_DEFAULTS[config.translator.provider]

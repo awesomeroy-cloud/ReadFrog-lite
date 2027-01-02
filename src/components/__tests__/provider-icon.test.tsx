@@ -57,11 +57,11 @@ describe("provider icon", () => {
   it("normalizes local extension asset paths before rendering", () => {
     shouldProxyAssetUrlMock.mockReturnValue(false)
 
-    render(<ProviderIcon logo="/assets/providers/deeplx-light.svg" name="DeepLX" size="md" />)
+    render(<ProviderIcon logo="/assets/providers/ifapi-light.svg" name="IFAPI" size="md" />)
 
-    const image = screen.getByRole("img", { name: "DeepLX" })
-    expect(image.getAttribute("src")).not.toBe("/assets/providers/deeplx-light.svg")
-    expect(image.getAttribute("src")).toMatch(/assets\/providers\/deeplx-light\.svg$/)
+    const image = screen.getByRole("img", { name: "IFAPI" })
+    expect(image.getAttribute("src")).not.toBe("/assets/providers/ifapi-light.svg")
+    expect(image.getAttribute("src")).toMatch(/assets\/providers\/ifapi-light\.svg$/)
   })
 
   it("renders proxied logos through a canvas instead of an img tag", async () => {

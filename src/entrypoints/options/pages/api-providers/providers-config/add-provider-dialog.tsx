@@ -11,6 +11,8 @@ import { i18n } from "@/utils/i18n"
 import { selectedProviderIdAtom } from "./atoms"
 import { addProvider } from "./utils"
 
+const SUPPORTED_PROVIDER_GROUP_KEYS = ["builtInProviders", "compatibleProviders"] as const
+
 export default function AddProviderDialog({ onClose }: { onClose: () => void }) {
   const store = useStore()
   const requestNavigation = useSetAtom(requestEditorNavigationAtom)
@@ -34,19 +36,18 @@ export default function AddProviderDialog({ onClose }: { onClose: () => void }) 
       <DialogHeader>
         <DialogTitle>{i18n.t("options.apiProviders.dialog.title")}</DialogTitle>
       </DialogHeader>
-      {Object.entries(PROVIDER_GROUPS).map(([groupKey, group]) => (
-        <ProviderButtonGroup
-          key={groupKey}
-          groupTitle={i18n.t(
-            `options.apiProviders.dialog.groups.${groupKey as keyof typeof PROVIDER_GROUPS}.title`,
-          )}
-          groupDescription={i18n.t(
-            `options.apiProviders.dialog.groups.${groupKey as keyof typeof PROVIDER_GROUPS}.description`,
-          )}
-          providerTypes={group.types}
-          handleAddProvider={handleAddProvider}
-        />
-      ))}
+      {SUPPORTED_PROVIDER_GROUP_KEYS.map((groupKey) => {
+        const group = PROVIDER_GROUPS[groupKey]
+        return (
+          <ProviderButtonGroup
+            key={groupKey}
+            groupTitle={i18n.t(`options.apiProviders.dialog.groups.${groupKey}.title`)}
+            groupDescription={i18n.t(`options.apiProviders.dialog.groups.${groupKey}.description`)}
+            providerTypes={group.types}
+            handleAddProvider={handleAddProvider}
+          />
+        )
+      })}
     </DialogContent>
   )
 }

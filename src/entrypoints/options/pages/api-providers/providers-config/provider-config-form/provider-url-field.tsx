@@ -15,10 +15,6 @@ export const ProviderURLField = withForm({
     const providerConfig = useSelector(form.store, (state) => state.values)
     const providerType = providerConfig.provider
 
-    if (providerType === "deepl") {
-      return null
-    }
-
     if (isOpenResponsesLLMProviderConfig(providerConfig)) {
       return (
         <form.AppField name="url">

@@ -1,6 +1,15 @@
 import type { ProviderConfig } from "@read-frog/providers"
 import type { Config } from "@/types/config/config"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  getAPIProvidersConfig,
+  getPureAPIProvidersConfig,
+  getTranslateProvidersConfig,
+} from "@/utils/config/helpers"
+import {
+  isRemovedProviderType,
+  resolveProviderRefForCapability,
+} from "@/utils/providers/provider-registry"
 import { BatchCountMismatchError } from "@/utils/request/batch-queue"
 import {
   executeMachineBatchTranslate,
@@ -37,14 +46,6 @@ const microsoftProvider: ProviderConfig = {
   enabled: true,
 }
 
-const deeplProvider: ProviderConfig = {
-  id: "deepl-default",
-  name: "DeepL",
-  provider: "deepl",
-  enabled: true,
-  apiKey: "test-key:fx",
-}
-
 function mockJsonResponse(data: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
@@ -70,10 +71,8 @@ describe("executeMachineBatchTranslate", () => {
   it("identifies native batch machine providers and their limits", () => {
     expect(isNativeBatchMachineProvider(googleProvider)).toBe(true)
     expect(isNativeBatchMachineProvider(microsoftProvider)).toBe(true)
-    expect(isNativeBatchMachineProvider(deeplProvider)).toBe(true)
     expect(getMachineBatchLimits(googleProvider).maxItemsPerBatch).toBe(30)
     expect(getMachineBatchLimits(microsoftProvider).maxItemsPerBatch).toBe(50)
-    expect(getMachineBatchLimits(deeplProvider).maxItemsPerBatch).toBe(40)
   })
 
   it("batches multiple paragraphs into a single Google translateHtml HTTP POST", async () => {
@@ -123,28 +122,28 @@ describe("executeMachineBatchTranslate", () => {
     expect(results).toEqual(["第一句", "第二句"])
   })
 
-  it("batches multiple paragraphs into a single DeepL /v2/translate POST", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      mockJsonResponse({
-        translations: [{ text: "深度翻译一" }, { text: "深度翻译二" }],
-      }),
-    )
-    globalThis.fetch = fetchMock
-
-    const results = await executeMachineBatchTranslate(
-      ["<b>One</b>", "<i>Two</i>"],
-      langConfig,
-      deeplProvider,
-      { textFormat: "html" },
-    )
-
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://api-free.deepl.com/v2/translate")
-    const rawBody = fetchMock.mock.calls[0]![1]?.body
-    expect(typeof rawBody).toBe("string")
-    const body = JSON.parse(rawBody as string)
-    expect(body.text).toEqual(["<b>One</b>", "<i>Two</i>"])
-    expect(body.tag_handling).toBe("html")
-    expect(results).toEqual(["深度翻译一", "深度翻译二"])
+  it("excludes removed DeepL and DeepLX providers from capability resolution and config helpers", () => {
+    const removedProviders: ProviderConfig[] = [
+      { id: "deepl-1", name: "DeepL", provider: "deepl", enabled: true, apiKey: "k" },
+      {
+        id: "deeplx-1",
+        name: "DeepLX",
+        provider: "deeplx",
+        enabled: true,
+        baseURL: "https://deeplx.example",
+      },
+      googleProvider,
+    ]
+    expect(isRemovedProviderType("deepl")).toBe(true)
+    expect(isRemovedProviderType("deeplx")).toBe(true)
+    expect(getAPIProvidersConfig(removedProviders)).toEqual([])
+    expect(getPureAPIProvidersConfig(removedProviders)).toEqual([])
+    expect(getTranslateProvidersConfig(removedProviders)).toEqual([googleProvider])
+    expect(
+      resolveProviderRefForCapability("pageTranslation", removedProviders, "deepl-1"),
+    ).toBeNull()
+    expect(
+      resolveProviderRefForCapability("pageTranslation", removedProviders, "deeplx-1"),
+    ).toBeNull()
   })
 })

@@ -15,7 +15,7 @@ const GREEK_RE = /\p{Script=Greek}/u
 const HEBREW_RE = /\p{Script=Hebrew}/u
 const THAI_RE = /\p{Script=Thai}/u
 const DEVANAGARI_RE = /\p{Script=Devanagari}/u
-const LATIN_RE = /[A-Za-z]/
+const LATIN_RE = /\p{Script=Latin}/u
 
 const REQUIRED_SCRIPT_BY_BASE_LANG: Readonly<Record<string, RegExp>> = {
   zh: HAN_RE,
@@ -26,7 +26,6 @@ const REQUIRED_SCRIPT_BY_BASE_LANG: Readonly<Record<string, RegExp>> = {
   bg: CYRILLIC_RE,
   be: CYRILLIC_RE,
   mk: CYRILLIC_RE,
-  kk: CYRILLIC_RE,
   ky: CYRILLIC_RE,
   ar: ARABIC_RE,
   fa: ARABIC_RE,

@@ -16,7 +16,6 @@ import { bindSidePanelSelectionForwarding } from "./bind-side-panel-selection"
 import { bindSidePanelShortcutKeys } from "./bind-side-panel-shortcuts"
 import { bindTranslationHubShortcutKey } from "./bind-translation-hub-shortcut"
 import { setupUrlChangeListener } from "./listen"
-import { closePageDiagnosisPanel, togglePageDiagnosisPanel } from "./page-diagnosis"
 import { bindTranslationModeShortcutKey } from "./translation-control/bind-translation-mode-shortcut"
 import { bindTranslationShortcutKey } from "./translation-control/bind-translation-shortcut"
 import { registerNodeTranslationTriggers } from "./translation-control/node-translation"
@@ -177,9 +176,18 @@ export async function bootstrapHostContent(
 
   // The popup sends this to the top frame only. Frames translate on their own and
   // keep their own verdicts, so the panel covers the top frame and says so.
+  // Loaded lazily on first toggle so normal pages do not bundle React for the panel.
+  let closeDiagnosisIfOpened: (() => void) | null = null
   const cleanupPageDiagnosisListener =
     window === window.top
-      ? onMessage("togglePageTranslationDiagnostics", () => togglePageDiagnosisPanel())
+      ? onMessage("togglePageTranslationDiagnostics", () => {
+          void import("./page-diagnosis").then(
+            ({ closePageDiagnosisPanel, togglePageDiagnosisPanel }) => {
+              closeDiagnosisIfOpened = closePageDiagnosisPanel
+              togglePageDiagnosisPanel()
+            },
+          )
+        })
       : () => {}
 
   ctx.onInvalidated(() => {
@@ -196,7 +204,7 @@ export async function bootstrapHostContent(
     cleanupFrameTranslationStateListener()
     cleanupDetectedLanguageRefreshListener()
     cleanupPageDiagnosisListener()
-    closePageDiagnosisPanel()
+    closeDiagnosisIfOpened?.()
     window.removeEventListener("extension:URLChange", handleExtensionUrlChange)
     window.__READ_FROG_HOST_INJECTED__ = false
     clearEffectiveSiteControlUrl()

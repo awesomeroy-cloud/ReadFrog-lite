@@ -1,3 +1,4 @@
+import type { Browser } from "#imports"
 import type { Config } from "@/types/config/config"
 import type { TranslationTextFormat } from "@/types/config/translate"
 import type { WebPagePromptContext } from "@/types/content"
@@ -18,9 +19,9 @@ import {
   auditInlineAtomTokens,
   hasInlineAtomTokens,
 } from "@/utils/host/translate/inline-atom-tokens"
-import { normalizePromptContextValue } from "@/utils/host/translate/translate-text"
 import { createLogger } from "@/utils/logging/logger"
 import { onMessage } from "@/utils/message"
+import { normalizePromptContextValue } from "@/utils/prompts/context-value"
 import { getTranslatePrompt } from "@/utils/prompts/translate"
 import { canProviderRefGenerateText } from "@/utils/providers/provider-ref"
 import {
@@ -44,6 +45,39 @@ import {
 } from "./translation-queues"
 
 const log = createLogger("background/page-translation")
+
+export const PAGE_TRANSLATE_BATCH_STREAM_PORT = "page-translate-batch-stream"
+
+type PageBatchPortStartMessage = {
+  type: "start"
+  providerRef: SerializableProviderRef
+  langConfig: Config["language"]
+  webTitle?: string | null
+  webDescription?: string | null
+  webContent?: string | null
+  webSummary?: string | null
+  sessionId?: string
+  glossaryRevision?: number
+  items: Array<{
+    text: string
+    scheduleAt: number
+    hash: string
+    textFormat?: TranslationTextFormat
+    preserveLineBreaks?: boolean
+    forceRetranslation?: boolean
+    glossaryTerms?: MatchedTerm[]
+  }>
+}
+
+let activeBatchPortHandler: ((port: Browser.runtime.Port) => void) | null = null
+
+export function dispatchPageTranslationBatchPort(port: Browser.runtime.Port): boolean {
+  if (port.name !== PAGE_TRANSLATE_BATCH_STREAM_PORT || !activeBatchPortHandler) {
+    return false
+  }
+  activeBatchPortHandler(port)
+  return true
+}
 
 interface CachedTranslationRecord {
   key: string
@@ -389,6 +423,112 @@ export function setupPageTranslationHandlers(): void {
       })
     }
   })
+
+  activeBatchPortHandler = (port: Browser.runtime.Port) => {
+    let closed = false
+    const safePost = (msg: unknown) => {
+      if (closed) return
+      try {
+        port.postMessage(msg)
+      } catch {
+        closed = true
+      }
+    }
+    type StreamPortItemResult =
+      | { index: number; ok: true; translation: string }
+      | { index: number; ok: false; error: string; cancelled?: boolean }
+    let pendingOut: StreamPortItemResult[] = []
+    let outFlushScheduled = false
+    const flushOut = () => {
+      outFlushScheduled = false
+      if (pendingOut.length === 0) return
+      const batch = pendingOut
+      pendingOut = []
+      safePost({ type: "items", items: batch })
+    }
+    const enqueueOut = (entry: StreamPortItemResult) => {
+      pendingOut.push(entry)
+      if (!outFlushScheduled) {
+        outFlushScheduled = true
+        queueMicrotask(flushOut)
+      }
+    }
+    port.onDisconnect.addListener(() => {
+      closed = true
+      pendingOut = []
+    })
+    port.onMessage.addListener((rawMessage: unknown) => {
+      const msg = rawMessage as PageBatchPortStartMessage | undefined
+      if (msg?.type !== "start" || !Array.isArray(msg.items)) return
+
+      void (async () => {
+        try {
+          const queues = await queuesPromise
+          const scope = buildTranslationScopeKey(port.sender, msg.sessionId)
+          const context: WebPagePromptContext = {
+            webTitle: normalizePromptContextValue(msg.webTitle),
+            webDescription: normalizePromptContextValue(msg.webDescription),
+            webContent: normalizePromptContextValue(msg.webContent),
+            webSummary: normalizePromptContextValue(msg.webSummary),
+          }
+          const cacheHashes = msg.items
+            .filter((item) => item.hash && !item.forceRetranslation)
+            .map((item) => item.hash)
+          const preloadedCache =
+            cacheHashes.length > 0
+              ? await getManyCachedTranslationEntries(cacheHashes)
+              : new Map<string, CachedTranslationRecord>()
+
+          await Promise.all(
+            msg.items.map(async (item, index) => {
+              try {
+                const translation = await processSinglePageItem({
+                  queues,
+                  text: item.text,
+                  langConfig: msg.langConfig,
+                  providerRef: msg.providerRef,
+                  scheduleAt: item.scheduleAt,
+                  hash: item.hash,
+                  textFormat: item.textFormat,
+                  preserveLineBreaks: item.preserveLineBreaks,
+                  context,
+                  scope,
+                  forceRetranslation: item.forceRetranslation ?? false,
+                  glossaryTerms: item.glossaryTerms,
+                  glossaryRevision: msg.glossaryRevision,
+                  preloadedCache,
+                })
+                enqueueOut({ index, ok: true, translation })
+              } catch (error) {
+                enqueueOut({
+                  index,
+                  ok: false,
+                  error: error instanceof Error ? error.message : String(error),
+                  cancelled: isTranslationCancelledError(error) || undefined,
+                })
+              }
+            }),
+          )
+          flushOut()
+          safePost({ type: "done" })
+        } catch (error) {
+          safePost({
+            type: "fatal",
+            error: error instanceof Error ? error.message : String(error),
+          })
+        } finally {
+          if (!closed) {
+            closed = true
+            try {
+              port.disconnect()
+            } catch {
+              // Port already disconnected
+            }
+          }
+        }
+      })()
+    })
+  }
 
   // A closed tab can never send its cancel message — sweep every scope the
   // tab ever registered (#1881).

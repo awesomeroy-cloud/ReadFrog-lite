@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client"
 import { ThemeProvider } from "@/components/providers/theme-provider"
 import { TooltipProvider } from "@/components/ui/base-ui/tooltip"
 import { REACT_SHADOW_HOST_CLASS } from "../constants/dom-labels"
+import { removeReactShadowHost } from "./remove-shadow-host"
 import { ShadowHostBuilder } from "./shadow-host-builder"
 
 export const ShadowWrapperContext = createContext<HTMLElement | null>(null)
@@ -57,10 +58,4 @@ export function createReactShadowHost(
   return shadowHost
 }
 
-export function removeReactShadowHost(shadowHost: HTMLElement) {
-  if (!(shadowHost as any).__reactShadowContainerCleaned) {
-    ;(shadowHost as any).__reactShadowContainerCleanup?.()
-    ;(shadowHost as any).__reactShadowContainerCleaned = true
-  }
-  shadowHost.remove()
-}
+export { removeReactShadowHost }

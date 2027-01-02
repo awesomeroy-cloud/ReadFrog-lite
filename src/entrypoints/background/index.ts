@@ -32,7 +32,7 @@ import { setupIframeInjection } from "./iframe-injection"
 import { createInPagePanels, setupInPagePanelMessageHandler } from "./in-page-panel"
 import { setupInPagePopupMessageHandler } from "./in-page-popup"
 import { setupLLMGenerateTextMessageHandlers } from "./llm-generate-text"
-import { setupPageTranslationHandlers } from "./page-translation"
+import { dispatchPageTranslationBatchPort, setupPageTranslationHandlers } from "./page-translation"
 import { proxyFetch } from "./proxy-fetch"
 import { setupSelectionToolbarHiddenUntilReload } from "./selection-toolbar-hidden"
 import { setupSidePanelMessageHandler, syncSidePanelEnabled } from "./side-panel"
@@ -97,6 +97,7 @@ export default defineBackground({
     })
 
     browser.runtime.onConnect.addListener((port) => {
+      if (dispatchPageTranslationBatchPort(port)) return
       if (!dispatchBackgroundStreamPort(port)) dispatchChatPort(port)
     })
     setupChatMessageHandlers(() => backgroundReady)

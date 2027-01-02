@@ -279,7 +279,6 @@ export class UserscriptSettingsPanel {
           <label>翻译引擎</label>
           <select id="tr-provider">
             <option value="google">Google 免费翻译（合批提速）</option>
-            <option value="deepl">DeepL（原生批量）</option>
             <option value="openai">OpenAI 兼容 LLM</option>
             <option value="gemini">Google Gemini</option>
             <option value="claude">Anthropic Claude</option>
@@ -471,7 +470,7 @@ export class UserscriptSettingsPanel {
     const syncVisibility = (fillTrDefaults: boolean, fillTtsDefaults: boolean) => {
       const trType = trProvider.value as UserscriptTranslatorProvider
       trApiFields.classList.toggle("hidden", trType === "google")
-      trModelWrap.classList.toggle("hidden", trType === "google" || trType === "deepl")
+      trModelWrap.classList.toggle("hidden", trType === "google")
       const trDefaults = TRANSLATOR_PROVIDER_DEFAULTS[trType]
       trUrl.placeholder = trDefaults.baseURL
       trModel.placeholder = trDefaults.model

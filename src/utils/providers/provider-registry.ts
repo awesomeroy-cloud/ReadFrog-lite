@@ -17,11 +17,23 @@ export interface LocalProviderRef<T extends ProviderConfig = ProviderConfig> {
 
 export type ResolvedProviderRef<T extends ProviderConfig = ProviderConfig> = LocalProviderRef<T>
 
+const REMOVED_PROVIDER_TYPES = new Set<string>(["deepl", "deeplx"])
+
+export function isRemovedProviderType(provider: string): boolean {
+  return REMOVED_PROVIDER_TYPES.has(provider)
+}
+
+function isSupportedTranslateProviderConfig(
+  provider: ProviderConfig,
+): provider is Extract<ProviderConfig, { provider: string }> {
+  return !isRemovedProviderType(provider.provider) && isTranslateProviderConfig(provider)
+}
+
 const LOCAL_PROVIDER_CAPABILITY_PREDICATES = {
-  pageTranslation: isTranslateProviderConfig,
-  videoSubtitles: isTranslateProviderConfig,
-  selectionTranslation: isTranslateProviderConfig,
-  inputTranslation: isTranslateProviderConfig,
+  pageTranslation: isSupportedTranslateProviderConfig,
+  videoSubtitles: isSupportedTranslateProviderConfig,
+  selectionTranslation: isSupportedTranslateProviderConfig,
+  inputTranslation: isSupportedTranslateProviderConfig,
   customAction: isLLMProviderConfig,
   languageDetection: isLLMProviderConfig,
   chat: isLLMProviderConfig,

@@ -397,7 +397,7 @@ function runIterativeWalkSync(
 
   const rootWithinInclude =
     siteRule.includeSelector === null ||
-    rootElement.parentElement?.closest(siteRule.includeSelector) !== null
+    Boolean(rootElement.parentElement?.closest(siteRule.includeSelector))
 
   const sliceWrites: PendingWalkWrite[] = []
   const stack: WalkStackFrame[] = [
@@ -423,12 +423,7 @@ function runIterativeWalkSync(
     if (frame.shadowChildren !== null && frame.shadowIdx < frame.shadowChildren.length) {
       const shadowChild = frame.shadowChildren[frame.shadowIdx++]!
       if (!isHTMLElement(shadowChild)) continue
-      const access = evaluateWalkElementAccess(
-        shadowChild,
-        config,
-        siteRule,
-        frame.insideContentContainer,
-      )
+      const access = evaluateWalkElementAccess(shadowChild, config, siteRule, false)
       if (access.blocked) {
         callbacks.onBlockedElement?.(shadowChild)
         continue
@@ -440,8 +435,8 @@ function runIterativeWalkSync(
           access.computedStyle,
           siteRule,
           undefined,
-          frame.insideContentContainer,
-          frame.withinIncludeScope,
+          false,
+          siteRule.includeSelector === null,
           true,
           sliceWrites,
           callbacks,
@@ -569,7 +564,7 @@ export async function walkAndLabelElementChunked(
 
   const rootWithinInclude =
     siteRule.includeSelector === null ||
-    element.parentElement?.closest(siteRule.includeSelector) !== null
+    Boolean(element.parentElement?.closest(siteRule.includeSelector))
 
   const sliceWrites: PendingWalkWrite[] = []
   const stack: WalkStackFrame[] = [
@@ -605,12 +600,7 @@ export async function walkAndLabelElementChunked(
 
       const shadowChild = frame.shadowChildren[frame.shadowIdx++]!
       if (!isHTMLElement(shadowChild)) continue
-      const access = evaluateWalkElementAccess(
-        shadowChild,
-        config,
-        siteRule,
-        frame.insideContentContainer,
-      )
+      const access = evaluateWalkElementAccess(shadowChild, config, siteRule, false)
       if (access.blocked) {
         callbacks.onBlockedElement?.(shadowChild)
         continue
@@ -622,8 +612,8 @@ export async function walkAndLabelElementChunked(
           access.computedStyle,
           siteRule,
           undefined,
-          frame.insideContentContainer,
-          frame.withinIncludeScope,
+          false,
+          siteRule.includeSelector === null,
           true,
           sliceWrites,
           callbacks,

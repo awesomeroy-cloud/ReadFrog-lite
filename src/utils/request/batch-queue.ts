@@ -80,6 +80,12 @@ export interface BatchOptions<T, R> {
    * length limit) instead of sleeping through repeated full-batch retries.
    */
   enableBinarySplitOnMismatch?: boolean
+  /**
+   * Optional predicate for provider-specific batch-only errors (e.g. HTTP
+   * 400/413 payload-too-large or unexpected batch response shape) that should
+   * split/fallback to smaller batches instead of failing every member.
+   */
+  shouldSplitOnError?: (error: Error) => boolean
   /** Optional per-item override for batch size/character limits (e.g. per MT provider). */
   getMaxBatchLimits?: (data: T) => { maxItemsPerBatch: number; maxCharactersPerBatch: number }
   dispatchGate?: DispatchGate
@@ -90,7 +96,11 @@ export interface BatchOptions<T, R> {
   // Liveness check for a scope whose cancel may have run while a flushed
   // batch was outside every cancellable structure (retry backoff sleep).
   isScopeCancelled?: (scopeKey: string) => boolean
-  executeBatch: (dataList: T[], meta: BatchExecutionMeta) => Promise<R[]>
+  executeBatch: (
+    dataList: T[],
+    meta: BatchExecutionMeta,
+    onSegment?: (index: number, result: R) => void,
+  ) => Promise<R[]>
   executeIndividual?: (data: T) => Promise<R>
   onError?: (
     error: Error,
@@ -108,6 +118,7 @@ export class BatchQueue<T, R> {
   private maxRetries: number
   private enableFallbackToIndividual: boolean
   private enableBinarySplitOnMismatch: boolean
+  private shouldSplitOnError?: (error: Error) => boolean
   private getMaxBatchLimits?: (data: T) => {
     maxItemsPerBatch: number
     maxCharactersPerBatch: number
@@ -118,7 +129,11 @@ export class BatchQueue<T, R> {
   private getDedupKey?: (data: T) => string | undefined
   private getScope?: (data: T) => string | undefined
   private isScopeCancelled?: (scopeKey: string) => boolean
-  private executeBatch: (dataList: T[], meta: BatchExecutionMeta) => Promise<R[]>
+  private executeBatch: (
+    dataList: T[],
+    meta: BatchExecutionMeta,
+    onSegment?: (index: number, result: R) => void,
+  ) => Promise<R[]>
   private executeIndividual?: (data: T) => Promise<R>
   private onError?: (
     error: Error,
@@ -132,6 +147,7 @@ export class BatchQueue<T, R> {
     this.maxRetries = config.maxRetries ?? 3
     this.enableFallbackToIndividual = config.enableFallbackToIndividual ?? true
     this.enableBinarySplitOnMismatch = config.enableBinarySplitOnMismatch ?? false
+    this.shouldSplitOnError = config.shouldSplitOnError
     this.getMaxBatchLimits = config.getMaxBatchLimits
     this.dispatchGate = config.dispatchGate
     this.getBatchKey = config.getBatchKey
@@ -398,10 +414,21 @@ export class BatchQueue<T, R> {
     meta: BatchExecutionMeta,
     retryCount: number,
   ): Promise<void> {
+    const settled = new Array<boolean>(tasks.length).fill(false)
+    const onSegment =
+      tasks.length > 1
+        ? (index: number, value: R) => {
+            if (index < 0 || index >= tasks.length || settled[index]) return
+            settled[index] = true
+            tasks[index]!.resolve(value)
+          }
+        : undefined
+
     try {
       const results = await this.executeBatch(
         tasks.map((task) => task.data),
         meta,
+        onSegment,
       )
 
       if (!results) {
@@ -412,24 +439,36 @@ export class BatchQueue<T, R> {
         throw new BatchCountMismatchError(tasks.length, results.length)
       }
 
-      tasks.forEach((task, index) => task.resolve(results[index]!))
+      tasks.forEach((task, index) => {
+        if (!settled[index]) {
+          settled[index] = true
+          task.resolve(results[index]!)
+        }
+      })
     } catch (error) {
       const err = error as Error
+      const remainingTasks = tasks.filter((_task, index) => !settled[index])
+      if (remainingTasks.length === 0) return
 
       this.onError?.(err, { batchKey, retryCount, isFallback: false })
 
       const isCountMismatch = err instanceof BatchCountMismatchError
-      const outputTooLongForBatch = tasks.length > 1 && isOutputLengthLimitError(err)
+      const outputTooLongForBatch = remainingTasks.length > 1 && isOutputLengthLimitError(err)
+      const splittableBatchError =
+        remainingTasks.length > 1 && (this.shouldSplitOnError?.(err) ?? false)
 
       // Binary-split fast recovery: bisect immediately instead of sleeping
-      // through full-batch retries on count mismatches or output-length truncation.
+      // through full-batch retries on count mismatches, output-length truncation,
+      // or batch-level payload errors (e.g. HTTP 400/413).
       if (
-        this.enableBinarySplitOnMismatch &&
-        tasks.length > 1 &&
-        (isCountMismatch || outputTooLongForBatch)
+        remainingTasks.length > 1 &&
+        (splittableBatchError ||
+          (this.enableBinarySplitOnMismatch && (isCountMismatch || outputTooLongForBatch)))
       ) {
-        if (this.rejectIfAllScopesCancelled(tasks, meta)) return
-        await this.executeBinarySplit(tasks, batchKey)
+        const remainingMeta =
+          remainingTasks.length === tasks.length ? meta : this.buildScopesMeta(remainingTasks)
+        if (this.rejectIfAllScopesCancelled(remainingTasks, remainingMeta)) return
+        await this.executeBinarySplit(remainingTasks, batchKey)
         return
       }
 
@@ -441,8 +480,10 @@ export class BatchQueue<T, R> {
         // (its RequestQueue task already completed, it left pendingBatchMap at
         // flush) — a cancel that arrived meanwhile drained nothing, so re-check
         // scope liveness before burning another provider round trip (#1881).
-        if (this.rejectIfAllScopesCancelled(tasks, meta)) return
-        await this.executeBatchWithRetry(tasks, batchKey, meta, retryCount + 1)
+        const remainingMeta =
+          remainingTasks.length === tasks.length ? meta : this.buildScopesMeta(remainingTasks)
+        if (this.rejectIfAllScopesCancelled(remainingTasks, remainingMeta)) return
+        await this.executeBatchWithRetry(remainingTasks, batchKey, remainingMeta, retryCount + 1)
         return
       }
 
@@ -452,16 +493,18 @@ export class BatchQueue<T, R> {
       if (
         this.enableFallbackToIndividual &&
         this.executeIndividual &&
-        (isCountMismatch || outputTooLongForBatch)
+        (isCountMismatch || outputTooLongForBatch || splittableBatchError)
       ) {
         // Same gate before the per-item fallback: the failed attempt's provider
         // call may have straddled the cancel.
-        if (this.rejectIfAllScopesCancelled(tasks, meta)) return
-        await this.executeFallbackIndividual(tasks, batchKey)
+        const remainingMeta =
+          remainingTasks.length === tasks.length ? meta : this.buildScopesMeta(remainingTasks)
+        if (this.rejectIfAllScopesCancelled(remainingTasks, remainingMeta)) return
+        await this.executeFallbackIndividual(remainingTasks, batchKey)
         return
       }
 
-      tasks.forEach((task) => task.reject(err))
+      remainingTasks.forEach((task) => task.reject(err))
     }
   }
 

@@ -586,9 +586,6 @@ options:
         compatibleProviders:
           title: 兼容 API 提供商
           description: 兼容 Chat Completions 的 API 使用自定义 Chat Complete，Open Responses API 使用自定义 Responses。
-        pureTranslationProviders:
-          title: 纯翻译提供商
-          description: 专注于翻译功能的提供商，没有大语言模型能力
     form:
       fields:
         name: 名称
@@ -675,8 +672,6 @@ options:
         tensdaq: 革命性竞价 AI MaaS 平台，价格由市场供需决定，告别高成本固定定价
         openaiCompatible: 连接兼容 OpenAI Chat Completions API 的自定义端点
         openResponses: 连接兼容 Open Responses API 的自定义端点
-        deeplx: 非官方 DeepL API
-        deepl: 官方 DeepL API
         bedrock: 面向企业级基础模型的 AWS 托管服务
         groq: 专注于超高速 LLM 推理速度的专用硬件
         deepinfra: 面向热门开源模型的经济高效云推理

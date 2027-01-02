@@ -1,13 +1,7 @@
-import type { APICallError } from "ai"
 import type { ParagraphDiagnosis } from "../paragraph-diagnosis"
 import type { TranslationTextFormat } from "@/types/config/translate"
-import * as React from "react"
-import textSmallCSS from "@/assets/styles/text-small.css?inline"
-import themeCSS from "@/assets/styles/theme.css?inline"
-import { TranslationError } from "@/components/translation/error"
-import { createReactShadowHost } from "@/utils/react-shadow-host/create-shadow-host"
 import { isTranslationCancelledError } from "@/utils/request/cancellation"
-import { SPINNER_CLASS, TRANSLATION_ERROR_CONTAINER_CLASS } from "../../../constants/dom-labels"
+import { SPINNER_CLASS } from "../../../constants/dom-labels"
 import { getContainingShadowRoot, getOwnerDocument } from "../../dom/node"
 import { translateTextForPage } from "../translate-variants"
 import { reportPageTranslationRequestFailed } from "../translation-session"
@@ -160,22 +154,10 @@ export async function getTranslatedTextAndRemoveSpinner(
     diagnosis?.untranslated("error", { error })
     reportPageTranslationRequestFailed(error)
 
-    const errorComponent = React.createElement(TranslationError, {
-      nodes,
-      error: error as APICallError,
-    })
-
-    const container = createReactShadowHost(errorComponent, {
-      className: TRANSLATION_ERROR_CONTAINER_CLASS,
-      position: "inline",
-      inheritStyles: false,
-      cssContent: [themeCSS, textSmallCSS],
-      style: {
-        verticalAlign: "middle",
-      },
-    })
-
-    translatedWrapperNode.appendChild(container)
+    const { mountTranslationErrorOverlay } = await import("./translation-error-overlay")
+    if (isCurrent()) {
+      mountTranslationErrorOverlay(nodes, error, translatedWrapperNode)
+    }
   } finally {
     cancelSpinnerAnimation(spinner)
     spinner.remove()

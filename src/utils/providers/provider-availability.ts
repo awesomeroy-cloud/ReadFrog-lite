@@ -8,7 +8,6 @@ export function lacksItsKey(config: ProviderConfig): boolean {
     isAPIProviderConfig(config) &&
     !config.apiKey?.trim() &&
     config.provider !== "ollama" &&
-    config.provider !== "deeplx" &&
     !isCustomModelOnlyProvider(config.provider)
   )
 }

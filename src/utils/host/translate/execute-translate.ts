@@ -4,10 +4,8 @@ import type { Config } from "@/types/config/config"
 import type { TranslationTextFormat } from "@/types/config/translate"
 import type { MatchedTerm } from "@/utils/glossary/types"
 import { LANGUAGE_ENGLISH_NAMES } from "@read-frog/definitions"
-import { isLLMProviderConfig, isNonAPIProvider, isPureAPIProvider } from "@read-frog/providers"
+import { isLLMProviderConfig, isNonAPIProvider } from "@read-frog/providers"
 import {
-  deeplTranslate,
-  deeplxTranslate,
   googleTranslate,
   microsoftTranslate,
   normalizeTranslationOutput,
@@ -62,19 +60,6 @@ export async function executeTranslate<TContext>(
         signal: options?.signal,
       })
     }
-  } else if (isPureAPIProvider(provider)) {
-    const { sourceCode, targetCode } = langConfig
-    if (provider === "deeplx") {
-      translatedText = await deeplxTranslate(preparedText, sourceCode, targetCode, providerConfig, {
-        textFormat: options?.textFormat,
-        signal: options?.signal,
-      })
-    } else if (provider === "deepl") {
-      translatedText = await deeplTranslate(text, sourceCode, targetCode, providerConfig, {
-        textFormat: options?.textFormat,
-        signal: options?.signal,
-      })
-    }
   } else if (isLLMProviderConfig(providerConfig)) {
     const targetLangName = LANGUAGE_ENGLISH_NAMES[langConfig.targetCode]
     translatedText = await aiTranslate(
@@ -85,7 +70,7 @@ export async function executeTranslate<TContext>(
       options,
     )
   } else {
-    throw new Error(`Unknown provider: ${provider}`)
+    throw new Error(`Unsupported provider: ${provider}`)
   }
 
   return normalizeTranslationOutput(providerConfig, translatedText).trim()

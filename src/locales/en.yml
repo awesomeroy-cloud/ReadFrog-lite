@@ -586,9 +586,6 @@ options:
         compatibleProviders:
           title: Compatible API providers
           description: Use Custom Chat Complete for Chat Completions-compatible APIs, or Custom Responses for Open Responses APIs.
-        pureTranslationProviders:
-          title: Pure translation providers
-          description: Providers focused on translation features without large language model capabilities
     form:
       fields:
         name: Name
@@ -675,8 +672,6 @@ options:
         tensdaq: Revolutionary bidding AI MaaS platform with market-driven pricing, eliminating high-cost fixed pricing
         openaiCompatible: Connect to a custom endpoint compatible with the OpenAI Chat Completions API
         openResponses: Connect to a custom endpoint compatible with the Open Responses API
-        deeplx: Unofficial DeepL API
-        deepl: Official DeepL API
         bedrock: AWS managed service for enterprise-grade foundation models
         groq: Specialized hardware for ultra-fast LLM inference speeds
         deepinfra: Cost-effective cloud inference for popular open-source models

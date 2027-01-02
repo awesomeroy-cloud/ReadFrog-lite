@@ -3,9 +3,7 @@ import type { Config } from "@/types/config/config"
 import type { TranslationTextFormat } from "@/types/config/translate"
 import {
   attachRequestErrorMeta,
-  getDeepLBaseURL,
   microsoftTranslate,
-  normalizeDeepLLanguages,
   normalizeTranslationOutput,
   reassemblePreservedLine,
   splitPreservedHtmlLines,
@@ -48,8 +46,7 @@ export interface MachineBatchLimits {
 export function isNativeBatchMachineProvider(providerConfig: ProviderConfig): boolean {
   return (
     providerConfig.provider === "google-translate" ||
-    providerConfig.provider === "microsoft-translate" ||
-    providerConfig.provider === "deepl"
+    providerConfig.provider === "microsoft-translate"
   )
 }
 
@@ -57,8 +54,6 @@ export function getMachineBatchLimits(providerConfig: ProviderConfig): MachineBa
   switch (providerConfig.provider) {
     case "microsoft-translate":
       return { maxItemsPerBatch: 50, maxCharactersPerBatch: 10_000 }
-    case "deepl":
-      return { maxItemsPerBatch: 40, maxCharactersPerBatch: 25_000 }
     case "google-translate":
     default:
       return { maxItemsPerBatch: 30, maxCharactersPerBatch: 4_500 }
@@ -195,75 +190,10 @@ async function googleTranslateBatch(
   })
 }
 
-async function deeplTranslateBatch(
-  sourceTexts: string[],
-  fromLang: Config["language"]["sourceCode"],
-  toLang: Config["language"]["targetCode"],
-  providerConfig: Extract<ProviderConfig, { provider: "deepl" }>,
-  options?: {
-    textFormat?: TranslationTextFormat
-    signal?: AbortSignal
-  },
-): Promise<string[]> {
-  const apiKey = providerConfig.apiKey?.trim()
-  if (!apiKey) {
-    throw new Error("DeepL API key is not configured")
-  }
-  const url = `${getDeepLBaseURL(apiKey)}/v2/translate`
-  const normalizedLanguages = normalizeDeepLLanguages(fromLang, toLang)
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `DeepL-Auth-Key ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      text: sourceTexts,
-      ...(normalizedLanguages.source ? { source_lang: normalizedLanguages.source } : {}),
-      target_lang: normalizedLanguages.target,
-      ...(options?.textFormat === "html" ? { tag_handling: "html" } : {}),
-    }),
-    signal: options?.signal,
-  }).catch((error: unknown) => {
-    options?.signal?.throwIfAborted()
-    const message = error instanceof Error ? error.message : String(error)
-    throw attachRequestErrorMeta(
-      new Error(`Network error during DeepL translation: ${message}`, { cause: error }),
-      { kind: "network", isRetryable: true },
-    )
-  })
-
-  if (!resp.ok) {
-    const errorText = await resp.text().catch(() => "Unable to read error response")
-    options?.signal?.throwIfAborted()
-    throw attachRequestErrorMeta(
-      new Error(
-        `DeepL translation request failed: ${resp.status} ${resp.statusText}${errorText ? ` - ${errorText}` : ""}`,
-      ),
-      { statusCode: resp.status, responseHeaders: resp.headers },
-    )
-  }
-
-  const data = (await resp.json()) as { translations?: Array<{ text?: unknown }> }
-  const translations = data?.translations
-  if (!Array.isArray(translations)) {
-    throw new TypeError("Unexpected response format from DeepL translation API")
-  }
-  if (translations.length !== sourceTexts.length) {
-    throw new BatchCountMismatchError(sourceTexts.length, translations.length)
-  }
-  return translations.map((item, idx) => {
-    if (typeof item?.text !== "string") {
-      throw new TypeError(`Unexpected translation format at index ${idx}`)
-    }
-    return item.text
-  })
-}
-
 /**
  * Execute a native multi-text HTTP batch translation for machine-translation
  * providers whose wire protocols natively carry `string[]` (Google translateHtml,
- * Microsoft translatetext, DeepL /v2/translate).
+ * Microsoft translatetext).
  */
 export async function executeMachineBatchTranslate(
   texts: readonly string[],
@@ -285,8 +215,7 @@ export async function executeMachineBatchTranslate(
     const prepared = prepareTranslationText(texts[i])
     if (prepared !== "") {
       nonEmptyIndices.push(i)
-      // DeepL single path forwards original text; others forward prepared text.
-      nonEmptyTexts.push(providerConfig.provider === "deepl" ? texts[i]! : prepared)
+      nonEmptyTexts.push(prepared)
     }
   }
 
@@ -304,14 +233,6 @@ export async function executeMachineBatchTranslate(
     const sourceLang = toGoogleSourceCode(langConfig.sourceCode)
     const targetLang = toGoogleLanguageCode(langConfig.targetCode)
     rawTranslated = await googleTranslateBatch(nonEmptyTexts, sourceLang, targetLang, options)
-  } else if (providerConfig.provider === "deepl") {
-    rawTranslated = await deeplTranslateBatch(
-      nonEmptyTexts,
-      langConfig.sourceCode,
-      langConfig.targetCode,
-      providerConfig,
-      options,
-    )
   } else {
     throw new Error(`Provider does not support native machine batching: ${providerConfig.provider}`)
   }
